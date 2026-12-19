@@ -1,0 +1,23 @@
+[package]
+name = "chainloom"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+chainloom-api.workspace = true
+chainloom-indexer.workspace = true
+chainloom-rpc.workspace = true
+chainloom-store.workspace = true
+chainloom-query.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+axum.workspace = true
+clap.workspace = true
+anyhow.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+chainloom-chain.workspace = true
+chainloom-enrich.workspace = true
+chainloom-stats.workspace = true
+chainloom-verifier.workspace = true
