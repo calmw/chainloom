@@ -4,6 +4,7 @@ use chainloom_query::Queries;
 use tower_http::trace::TraceLayer;
 
 mod channels;
+mod compat;
 mod v2;
 pub fn router(queries: Option<Queries>) -> Router {
     let bus = channels::start(queries.as_ref().map(|q| q.0.pool().clone()));
@@ -21,6 +22,9 @@ pub fn router(queries: Option<Queries>) -> Router {
         .route("/api/v1/tokens/{contract}", get(token))
         .route("/api/v1/tokens/{contract}/instances/{id}", get(instance))
         .route("/api/v1/signatures/{selector}", get(signatures))
+        .route("/api", get(compat::scan))
+        .route("/api/v1/graphql", axum::routing::post(compat::graphql))
+        .route("/graphql", axum::routing::post(compat::graphql))
         .route("/api/v2/{*path}", get(v2::handler))
         .layer(
             tower_http::cors::CorsLayer::new()
