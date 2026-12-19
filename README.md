@@ -4,6 +4,8 @@
 
 **当前可用**　首页、区块、交易、地址、代币和搜索等核心页面所需的 REST v2 查询，Phoenix 实时推送，Solidity 运行时代码验证，链上资产及调用追踪。接口为部分兼容，部署前请查阅[接口范围和已知限制](docs/15-前端联调与接口兼容.md)。
 
+[数据库性能与复测](docs/16-大数据量数据库与接口性能方案.md) · [Swagger 核对与补全范围](docs/17-官方接口核对与补全范围.md)
+
 [快速部署](#本地启动) · [运行配置](docs/11-目录与服务部署.md) · [索引与重组](docs/08-双路同步与链重组.md) · [资产与调用解码](docs/14-代币索引与调用解码.md) · [文档导航](docs/文档导航.md)
 
 ## 本地启动
@@ -71,6 +73,7 @@ flowchart LR
 | 开关 | 能力 |
 | --- | --- |
 | INDEX_NATIVE_BALANCES / INDEX_TOKEN_BALANCES | 采样涉及地址的原生币和代币余额 |
+| MARKET_URL / IPFS_GATEWAY | 可选行情源与 IPFS 网关，默认关闭，需迁移至 0016 并更新角色授权 |
 | INDEX_ERC20_METADATA / INDEX_NFT_URI | ERC-20 元数据、ERC-721 / 1155 URI 和内嵌 JSON |
 | INDEX_TRACES | callTracer 内部调用及原始调用树 |
 | INDEX_PENDING / INDEX_UNCLES | 节点待打包快照及叔块头 |
