@@ -61,6 +61,16 @@ pub async fn handler(
     {
         return Err(MISS);
     }
+    static EXPORTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
+    let _permit = if csv {
+        Some(
+            EXPORTS
+                .try_acquire()
+                .map_err(|_| StatusCode::TOO_MANY_REQUESTS)?,
+        )
+    } else {
+        None
+    };
     let mut data = get(
         q.0.pool(),
         path.trim_end_matches("/csv").trim_end_matches('/'),
@@ -159,7 +169,7 @@ pub async fn get(p: &PgPool, path: &str, params: &Params, csv: bool) -> Result<V
     } else {
         0
     };
-    if offset > 10_000_000 {
+    if offset > 100_000 {
         return Err(INVALID);
     }
     let limit = if csv {
@@ -172,6 +182,37 @@ pub async fn get(p: &PgPool, path: &str, params: &Params, csv: bool) -> Result<V
             .unwrap_or(50)
             .clamp(1, 50)
     };
+    let block_feed = matches!(route, ["blocks"]) && matches!(param("type"), "" | "block");
+    let tx_feed = matches!(route, ["transactions"] | ["addresses", _, "transactions"])
+        && param("filter") != "pending";
+    let cursor = if block_feed || tx_feed {
+        params.get("block_number").map(|n| number(n)).transpose()?
+    } else {
+        None
+    };
+    if cursor.is_some() && offset != 0 {
+        return Err(INVALID);
+    }
+    let position = if tx_feed && cursor.is_some() {
+        i32::try_from(number(param("index"))?).map_err(|_| INVALID)?
+    } else {
+        i32::MAX
+    };
+    let before = cursor.unwrap_or(i64::MAX);
+    let include_zero = match param("include_zero_value") {
+        "" | "true" => true,
+        "false" => false,
+        _ => return Err(INVALID),
+    };
+    let token_types = param("type")
+        .split(',')
+        .filter(|s| !s.is_empty())
+        .collect::<Vec<_>>();
+    let token_filter = params
+        .get("token")
+        .filter(|s| !s.is_empty())
+        .map(|v| bytes(v, 20))
+        .transpose()?;
     let mut a: Option<Vec<u8>> = None;
     let mut h: Option<i64> = None;
     let mut id: Option<String> = None;
@@ -200,10 +241,10 @@ pub async fn get(p: &PgPool, path: &str, params: &Params, csv: bool) -> Result<V
     macro_rules! rows {
         ($sql:literal) => {
             sqlx::query_scalar::<_,V>(concat!(
-                "WITH params AS (SELECT $1::bytea a,$2::bigint h,$3::text id,$4::text direction,$5::text q) ",
+                "WITH params AS (SELECT $1::bytea a,$2::bigint h,$3::text id,$4::text direction,$5::text q,$8::boolean zeros,$9::text[] types,$10::bytea token_key) ",
                 $sql," LIMIT $6 OFFSET $7"
             )).bind(a.as_deref()).bind(h).bind(id.as_deref()).bind(param("filter"))
-                .bind(text).bind(limit+1).bind(offset).fetch_all(p).await.map_err(db)?
+                .bind(text).bind(limit+1).bind(offset).bind(include_zero).bind(&token_types).bind(&token_filter).fetch_all(p).await.map_err(db)?
         }
     }
     let mut list = match route {
@@ -235,6 +276,8 @@ pub async fn get(p: &PgPool, path: &str, params: &Params, csv: bool) -> Result<V
                 "SELECT item FROM explorer_operations WHERE ($1 IS NULL OR sender=$1) AND ($3 IS NULL OR tx_hash=decode($3,'hex')) ORDER BY height DESC,log_index DESC"
             )
         }
+        ["config","indexer"]=>return one!("SELECT jsonb_build_object('indexer_enabled',exists(select from chain_state),'block_reward_fetcher_enabled',false,'internal_transactions_fetcher_enabled',exists(select from explorer_counts where kind='trace' and total>0),'pending_transactions_fetcher_enabled',exists(select from pending_payload where observed_at>now()-interval '30 seconds'))"),
+        ["blocks",_,"countdown"]=>return one!("WITH recent AS (SELECT height,timestamp FROM blocks WHERE canonical ORDER BY height DESC LIMIT 101) SELECT jsonb_build_object('countdown_block_number',$1::bigint::text,'current_block_number',max(height)::text,'remaining_blocks_count',greatest(0,$1-max(height))::text,'estimated_time_in_seconds',round(greatest(0,$1-max(height))*extract(epoch FROM max(timestamp)-min(timestamp))/nullif(max(height)-min(height),0))::text) FROM recent HAVING count(*)>0",h),
         ["stats"] => return stats(p).await,
         ["main-page", "indexing-status"] => return status(p).await,
         ["config", "backend"] => return Ok(json!({"transaction_broadcast_type":"transaction"})),
@@ -244,12 +287,12 @@ pub async fn get(p: &PgPool, path: &str, params: &Params, csv: bool) -> Result<V
         ["config", "smart-contracts", "languages"] => return Ok(json!(["solidity"])),
         ["stats", "charts", "transactions"] => {
             return one!(
-                "SELECT jsonb_build_object('chart_data',coalesce(jsonb_agg(x ORDER BY date DESC),'[]')) FROM (SELECT (timestamp AT TIME ZONE 'UTC')::date date,sum(tx_count) transactions_count FROM blocks WHERE canonical AND timestamp>now()-interval '31 days' GROUP BY 1)x"
+                "SELECT jsonb_build_object('chart_data',coalesce(jsonb_agg(x ORDER BY date DESC),'[]')) FROM (SELECT day AS date,transactions AS transactions_count FROM canonical_days WHERE blocks>0 AND day BETWEEN (now() AT TIME ZONE 'UTC')::date-30 AND (now() AT TIME ZONE 'UTC')::date)x"
             );
         }
         ["transactions", "stats"] => {
             return one!(
-                "SELECT jsonb_build_object('transactions_count_24h',count(*)::text,'transaction_fees_sum_24h',sum((item#>>'{fee,value}')::numeric)::text,'transaction_fees_avg_24h',avg((item#>>'{fee,value}')::numeric)::text,'pending_transactions_count',(SELECT count(*)::text FROM explorer_pending)) FROM explorer_txs WHERE timestamp>now()-interval '24 hours'"
+                "SELECT jsonb_build_object('transactions_count_24h',count(*)::text,'transaction_fees_sum_24h',sum(fee)::text,'transaction_fees_avg_24h',avg(fee)::text,'pending_transactions_count',(SELECT count(*)::text FROM explorer_pending)) FROM (SELECT r.gas_used*coalesce(r.effective_gas_price,t.gas_price) fee FROM blocks b JOIN receipts r ON r.block_hash=b.hash JOIN canonical_transactions c USING(block_hash,tx_index) JOIN transactions t USING(tx_hash) WHERE b.canonical AND b.timestamp>now()-interval '24 hours') fee_rows"
             );
         }
         ["search"] | ["search", "quick"] | ["search", "check-redirect"] => {
@@ -284,9 +327,7 @@ pub async fn get(p: &PgPool, path: &str, params: &Params, csv: bool) -> Result<V
         }
         ["main-page", "transactions"] => {
             return Ok(V::Array(
-                sqlx::query_scalar(
-                    "SELECT item FROM explorer_txs ORDER BY height DESC,tx_index DESC LIMIT 6",
-                )
+                sqlx::query_scalar(include_str!("sql/feed.sql")).bind(i64::MAX).bind(i32::MAX).bind(false).bind(6_i64).bind(0_i64)
                 .fetch_all(p)
                 .await
                 .map_err(db)?,
@@ -297,7 +338,8 @@ pub async fn get(p: &PgPool, path: &str, params: &Params, csv: bool) -> Result<V
                 "SELECT item FROM explorer_blocks WHERE NOT canonical ORDER BY height DESC,hash"
             ),
             "uncle" => rows!("SELECT item FROM explorer_uncles ORDER BY height DESC,hash"),
-            _ => rows!("SELECT item FROM explorer_blocks WHERE canonical ORDER BY height DESC"),
+            ""|"block"=>sqlx::query_scalar("SELECT item FROM explorer_blocks WHERE canonical AND height<$1 ORDER BY height DESC LIMIT $2 OFFSET $3").bind(before).bind(limit+1).bind(offset).fetch_all(p).await.map_err(db)?,
+            _=>return Err(INVALID),
         },
         ["blocks", _] => {
             return one!(
@@ -310,7 +352,7 @@ pub async fn get(p: &PgPool, path: &str, params: &Params, csv: bool) -> Result<V
             "SELECT item FROM explorer_txs WHERE block_hash=$1 OR height=$2 ORDER BY tx_index"
         ),
         ["blocks", _, "internal-transactions"] => rows!(
-            "SELECT item FROM explorer_internal WHERE block_hash=$1 OR height=$2 ORDER BY tx_index,trace_index"
+            "SELECT item FROM explorer_internal WHERE (block_hash=$1 OR height=$2) AND ($8 OR value<>0) ORDER BY tx_index,trace_index"
         ),
         ["blocks", _, "withdrawals"] => rows!(
             "SELECT item FROM explorer_withdrawals WHERE block_hash=$1 OR height=$2 ORDER BY withdrawal_index"
@@ -319,7 +361,8 @@ pub async fn get(p: &PgPool, path: &str, params: &Params, csv: bool) -> Result<V
             rows!("SELECT item FROM explorer_pending ORDER BY hash")
         }
         ["transactions"] => {
-            rows!("SELECT item FROM explorer_txs ORDER BY height DESC,tx_index DESC")
+            if !matches!(param("type"),""|"blob_transaction")||!matches!(param("filter"),""|"validated"){return Err(INVALID)}
+            sqlx::query_scalar(include_str!("sql/feed.sql")).bind(before).bind(position).bind(param("type")=="blob_transaction").bind(limit+1).bind(offset).fetch_all(p).await.map_err(db)?
         }
         ["transactions", _] | ["transactions", _, "preview"] => {
             let mut tx = one!(
@@ -327,7 +370,7 @@ pub async fn get(p: &PgPool, path: &str, params: &Params, csv: bool) -> Result<V
                 &a
             )?;
             tx["token_transfers"] = V::Array(rows!(
-                "SELECT item FROM explorer_transfers WHERE tx_hash=$1 ORDER BY log_index,batch_index"
+                "SELECT item FROM explorer_transfers WHERE tx_hash=$1 AND (cardinality($9)=0 OR standard=ANY($9)) ORDER BY log_index,batch_index"
             ));
             return Ok(tx);
         }
@@ -335,16 +378,17 @@ pub async fn get(p: &PgPool, path: &str, params: &Params, csv: bool) -> Result<V
             rows!("SELECT item FROM explorer_logs WHERE tx_hash=$1 ORDER BY log_index")
         }
         ["transactions", _, "internal-transactions"] => {
-            rows!("SELECT item FROM explorer_internal WHERE tx_hash=$1 ORDER BY trace_index")
+            rows!("SELECT item FROM explorer_internal WHERE tx_hash=$1 AND ($8 OR value<>0) ORDER BY trace_index")
         }
         ["transactions", _, "token-transfers"] => rows!(
-            "SELECT item FROM explorer_transfers WHERE tx_hash=$1 ORDER BY log_index,batch_index"
+            "SELECT item FROM explorer_transfers WHERE tx_hash=$1 AND (cardinality($9)=0 OR standard=ANY($9)) ORDER BY log_index,batch_index"
         ),
-        ["internal-transactions"] => rows!(
-            "SELECT item FROM explorer_internal ORDER BY height DESC,tx_index DESC,trace_index"
-        ),
+        ["internal-transactions"] => {
+            a=params.get("transaction_hash").map(|v|bytes(v,32)).transpose()?;
+            rows!("SELECT item FROM explorer_internal WHERE ($8 OR value<>0) AND ($1 IS NULL OR tx_hash=$1) ORDER BY height DESC,tx_index DESC,trace_index")
+        },
         ["token-transfers"] => rows!(
-            "SELECT item FROM explorer_transfers ORDER BY height DESC,tx_index DESC,log_index DESC,batch_index"
+            "SELECT item FROM explorer_transfers WHERE (cardinality($9)=0 OR standard=ANY($9)) ORDER BY height DESC,tx_index DESC,log_index DESC,batch_index"
         ),
         ["withdrawals"] => {
             rows!("SELECT item FROM explorer_withdrawals ORDER BY withdrawal_index DESC")
@@ -369,14 +413,15 @@ pub async fn get(p: &PgPool, path: &str, params: &Params, csv: bool) -> Result<V
             }
             return Ok(counts);
         }
-        ["addresses", _, "transactions"] => rows!(
-            "SELECT item FROM explorer_txs t JOIN address_txs x USING(block_hash,tx_index,height) WHERE x.address=$1 AND CASE $4 WHEN 'to' THEN to_address=$1 WHEN 'from' THEN from_address=$1 ELSE true END ORDER BY height DESC,tx_index DESC"
-        ),
+        ["addresses", _, "transactions"] => {
+           if !matches!(param("filter"),""|"to"|"from"){return Err(INVALID)}
+           sqlx::query_scalar(include_str!("sql/address_feed.sql")).bind(&a).bind(before).bind(position).bind(param("filter")).bind(limit+1).bind(offset).fetch_all(p).await.map_err(db)?
+        },
         ["addresses", _, "internal-transactions"] => rows!(
-            "SELECT item FROM explorer_internal WHERE (from_address=$1 AND $4<>'to') OR (to_address=$1 AND $4<>'from') ORDER BY height DESC,tx_index DESC,trace_index"
+            "SELECT item FROM explorer_internal WHERE ($8 OR value<>0) AND ((from_address=$1 AND $4<>'to') OR (to_address=$1 AND $4<>'from')) ORDER BY height DESC,tx_index DESC,trace_index"
         ),
         ["addresses", _, "token-transfers"] => rows!(
-            "SELECT item FROM explorer_transfers WHERE (sender=$1 AND $4<>'to') OR (recipient=$1 AND $4<>'from') ORDER BY height DESC,tx_index DESC,log_index DESC,batch_index"
+            "SELECT item FROM explorer_transfers WHERE ((sender=$1 AND $4<>'to') OR (recipient=$1 AND $4<>'from')) AND ($10 IS NULL OR contract=$10) AND (cardinality($9)=0 OR standard=ANY($9)) ORDER BY height DESC,tx_index DESC,log_index DESC,batch_index"
         ),
         ["addresses", _, "blocks-validated"] => rows!(
             "SELECT item FROM explorer_blocks WHERE miner=$1 AND canonical ORDER BY height DESC"
@@ -388,7 +433,7 @@ pub async fn get(p: &PgPool, path: &str, params: &Params, csv: bool) -> Result<V
             "SELECT item FROM explorer_withdrawals WHERE address=$1 ORDER BY withdrawal_index DESC"
         ),
         ["addresses", _, "tokens"] | ["addresses", _, "token-balances"] => rows!(
-            "SELECT jsonb_build_object('token',item,'value',value::text,'token_id',token_id::text,'token_instance',null) FROM current_balances JOIN explorer_tokens USING(contract) WHERE address=$1 AND value>0 ORDER BY contract,token_id"
+            "SELECT jsonb_build_object('token',item,'value',value::text,'token_id',token_id::text,'token_instance',null) FROM current_balances JOIN explorer_tokens USING(contract) WHERE address=$1 AND value>0 AND (cardinality($9)=0 OR standard=ANY($9)) ORDER BY contract,token_id"
         ),
         ["addresses", _, "coin-balance-history-by-day"] => {
             return one!(
@@ -400,7 +445,7 @@ pub async fn get(p: &PgPool, path: &str, params: &Params, csv: bool) -> Result<V
             "SELECT jsonb_build_object('block_number',s.height,'block_timestamp',timestamp,'value',value::text,'delta',(value-lag(value) OVER(ORDER BY s.height))::text,'transaction_hash',null) FROM balance_snapshots s JOIN blocks b ON b.hash=s.block_hash AND b.canonical WHERE address=$1 AND contract IS NULL ORDER BY s.height DESC"
         ),
         ["tokens"] => rows!(
-            "SELECT item FROM explorer_tokens WHERE $5='' OR strpos(lower(name),lower($5))>0 OR strpos(lower(symbol),lower($5))>0 ORDER BY contract"
+            "SELECT item FROM explorer_tokens WHERE (cardinality($9)=0 OR standard=ANY($9)) AND ($5='' OR strpos(lower(name),lower($5))>0 OR strpos(lower(symbol),lower($5))>0) ORDER BY contract"
         ),
         ["tokens", _] => return one!("SELECT item FROM explorer_tokens WHERE contract=$1", a),
         ["tokens", _, "counters"] => {
@@ -453,7 +498,10 @@ pub async fn get(p: &PgPool, path: &str, params: &Params, csv: bool) -> Result<V
     }
     let more = list.len() > limit as usize;
     list.truncate(limit as usize);
-    Ok(
-        json!({"items":list,"next_page_params":more.then(||json!({"offset":offset+limit,"items_count":offset+limit}))}),
-    )
+    let next=list.last().filter(|_|more).map(|last|{
+        if block_feed{json!({"block_number":last["height"],"items_count":limit})}
+        else if tx_feed{json!({"block_number":last["block_number"],"index":last["position"],"items_count":limit})}
+        else{json!({"offset":offset+limit,"items_count":offset+limit})}
+    });
+    Ok(json!({"items":list,"next_page_params":next}))
 }

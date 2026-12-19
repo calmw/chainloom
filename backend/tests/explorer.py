@@ -50,7 +50,18 @@ def check(address, tx, sql):
     assert get("transactions?filter=pending")["items"][0]["value"]=="3"
     assert get("tokens/"+erc721+"/instances/0")["metadata"]["name"]=="Chainloom"
     assert get("tokens/"+erc1155+"/instances/7")["token_uri"].endswith("%064x"%7)
-    assert get("blocks?limit=2")["next_page_params"]["offset"] == 2
+    assert get("blocks?limit=2")["next_page_params"]["block_number"] == 14
+    assert get("blocks?limit=2&block_number=14")["items"][0]["height"] == 13
+    assert get("blocks/19/countdown")["remaining_blocks_count"]=="4"
+    assert get("config/indexer")["indexer_enabled"]
+    assert get("stats")["total_blocks"]=="16" and get("stats")["total_transactions"]=="3"
+    assert get("main-page/indexing-status")["finished_indexing"]
+    assert get("transactions?limit=1")["next_page_params"]["block_number"]==15
+    assert get("transactions?block_number=15&index=0")["items"][0]["block_number"]==3
+    assert get("addresses/"+address+"/transactions?filter=from&block_number=15&index=0")["items"][0]["block_number"]==3
+    assert len(get("transactions/"+tx+"/token-transfers?type=ERC-1155")["items"])==2
+    assert len(get("tokens?type=ERC-721")["items"])==1
+    assert len(get("internal-transactions?transaction_hash="+tx+"&include_zero_value=false")["items"])==1
     assert get("blocks?limit=2&offset=2")["items"][0]["height"] == 13
     assert get("transactions/"+tx)["block_number"] == 15
     assert get("tokens/"+erc1155+"/instances/7/holders")["items"][0]["value"] == "115"
