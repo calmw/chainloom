@@ -1,5 +1,5 @@
 WITH recent AS (
- SELECT t.*,b.height,i.tx_hash FROM token_transfers t
+ SELECT t.*,i.tx_hash FROM token_transfers t
  JOIN blocks b ON b.hash=t.block_hash AND b.canonical
  JOIN tx_inclusions i USING(block_hash,tx_index)
  WHERE contract=$1

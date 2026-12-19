@@ -139,7 +139,7 @@ pub async fn publish(db: &mut PgConnection, b: Bundle, lease: Option<&str>) -> R
             let topics = &l["topics"];
             crate::assets::collect(l, pos, i32::try_from(number(&l["logIndex"])?)?, &mut events);
             sqlx::query(
-                "INSERT INTO logs VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9) ON CONFLICT DO NOTHING",
+                "INSERT INTO logs(block_hash,tx_index,log_index,emitter,topic0,topic1,topic2,topic3,data) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9) ON CONFLICT DO NOTHING",
             )
             .bind(hash)
             .bind(pos)
