@@ -3,6 +3,7 @@ use axum::{Router, extract::State, http::StatusCode, routing::get};
 use chainloom_query::Queries;
 use tower_http::trace::TraceLayer;
 
+mod account;
 mod channels;
 mod compat;
 mod read;
@@ -30,6 +31,18 @@ pub fn router(queries: Option<Queries>) -> Router {
         .route("/api", get(compat::scan))
         .route("/api/v1/graphql", axum::routing::post(compat::graphql))
         .route("/graphql", axum::routing::post(compat::graphql))
+        .route(
+            "/api/account/v2/user/{*resource}",
+            get(account::handle)
+                .put(account::handle)
+                .delete(account::handle)
+                .post(account::handle),
+        )
+        .route("/api/v2/transactions/watchlist", get(account::handle))
+        .route(
+            "/api/v2/main-page/transactions/watchlist",
+            get(account::handle),
+        )
         .route("/api/v2/{*path}", get(v2::handler))
         .layer(
             tower_http::cors::CorsLayer::new()
