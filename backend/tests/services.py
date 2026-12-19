@@ -39,6 +39,12 @@ try:
     report=call(39192,"/api/v1/stats/daily")
     assert report["epoch"]==1 and not report["has_gaps"]
     assert sum(day["transactions"] for day in report["items"])==3
+    assert json.load(urlopen("http://127.0.0.1:39192/api/v1/counters"))["counters"]
+    assert json.load(urlopen("http://127.0.0.1:39192/api/v1/lines"))["sections"]
+    assert json.load(urlopen("http://127.0.0.1:39192/api/v1/lines/newTxns?resolution=DAY"))["chart"] is not None
+    assert json.load(urlopen("http://127.0.0.1:39192/api/v1/pages/main"))["total_blocks"]["value"]
+    assert json.load(urlopen("http://127.0.0.1:39192/api/v1/pages/transactions"))["transactions_24h"]
+    assert json.load(urlopen("http://127.0.0.1:39192/api/v1/pages/contracts"))["total_contracts"]
     payload=dict(address=address,file="Sample.sol",contract="Sample",sources={"Sample.sol":source})
     call(39193,"/api/v1/verify",dict(payload,sources={"Sample.sol":source.replace("7;","8;")}),422)
     assert call(39193,"/api/v1/verify",payload)["match"]=="exact_runtime"
