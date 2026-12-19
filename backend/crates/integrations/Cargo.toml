@@ -1,0 +1,9 @@
+[package]
+name = "chainloom-integrations"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+chainloom-chain.workspace = true
+async-trait.workspace = true
