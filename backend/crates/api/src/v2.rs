@@ -71,6 +71,7 @@ pub async fn handler(
                 "transactions" | "internal-transactions" | "token-transfers" | "logs",
                 "csv"
             ] | ["tokens", _, "holders" | "transfers", "csv"]
+                | ["advanced-filters", "csv"]
         )
     {
         return Err(MISS);
@@ -235,7 +236,10 @@ pub async fn get(p: &PgPool, path: &str, params: &Params, csv: bool) -> Result<V
             "blocks" if key.starts_with("0x") => a = Some(bytes(key, 32)?),
             "blocks" => h = Some(number(key)?),
             "transactions" if *key != "stats" => a = Some(bytes(key, 32)?),
-            "addresses" | "tokens" | "smart-contracts" if *key != "counters" => {
+            "addresses" | "tokens" if *key != "counters" && *key != "bridged" => {
+                a = Some(bytes(key, 20)?)
+            }
+            "smart-contracts" if *key != "counters" && *key != "verification" => {
                 a = Some(bytes(key, 20)?)
             }
             _ => (),
@@ -294,7 +298,39 @@ pub async fn get(p: &PgPool, path: &str, params: &Params, csv: bool) -> Result<V
         ["blocks",_,"countdown"]=>return one!("WITH recent AS (SELECT height,timestamp FROM blocks WHERE canonical ORDER BY height DESC LIMIT 101) SELECT jsonb_build_object('countdown_block_number',$1::bigint::text,'current_block_number',max(height)::text,'remaining_blocks_count',greatest(0,$1-max(height))::text,'estimated_time_in_seconds',round(greatest(0,$1-max(height))*extract(epoch FROM max(timestamp)-min(timestamp))/nullif(max(height)-min(height),0))::text) FROM recent HAVING count(*)>0",h),
         ["stats"] => return stats(p).await,
         ["main-page", "indexing-status"] => return status(p).await,
-        ["config", "backend"] => return Ok(json!({"transaction_broadcast_type":"transaction"})),
+        ["config", "backend"] => {
+            return Ok(json!({"chain_type":"default","openapi_spec_folder_name":"default","transaction_broadcast_type":"transaction"}));
+        }
+        ["config", "csv-export"] => return Ok(json!({"limit":10000,"async_enabled":false})),
+        ["smart-contracts", "verification", "config"] => {
+            return Ok(json!({
+                "solidity_evm_versions":["default","cancun","shanghai","paris","london"],
+                "solidity_compiler_versions":[std::env::var("SOLC_VERSION").unwrap_or_else(|_| "v0.8.30+commit.73712a01".into())],
+                "vyper_compiler_versions":[],
+                "verification_options":["flattened-code","standard-input"],
+                "vyper_evm_versions":[],
+                "is_rust_verifier_microservice_enabled":true,
+                "license_types":{"none":1,"unlicense":2,"mit":3,"gnu_gpl_v2":4,"gnu_gpl_v3":5}
+            }));
+        }
+        ["stats", "charts", "secondary-coin-market"] => {
+            return Ok(json!({"chart_data":[]}));
+        }
+        ["beacon", "deposits"] | ["beacon", "deposits", "count"] => {
+            return Ok(if route == ["beacon", "deposits", "count"] {
+                json!({"count":0})
+            } else {
+                json!({"items":[],"next_page_params":null})
+            });
+        }
+        ["tokens", "bridged"] => return Ok(json!({"items":[],"next_page_params":null})),
+        ["advanced-filters", "methods"] => {
+            return Ok(json!({"items":[
+                {"id":"0xa9059cbb","name":"transfer"},
+                {"id":"0x23b872dd","name":"transferFrom"},
+                {"id":"0x095ea7b3","name":"approve"}
+            ]}));
+        }
         ["config", "backend-version"] => {
             return Ok(json!({"backend_version":env!("CARGO_PKG_VERSION")}));
         }
@@ -397,15 +433,143 @@ pub async fn get(p: &PgPool, path: &str, params: &Params, csv: bool) -> Result<V
         ["transactions", _, "token-transfers"] => rows!(
             "SELECT item FROM explorer_transfers WHERE tx_hash=$1 AND (cardinality($9)=0 OR standard=ANY($9)) ORDER BY log_index,batch_index"
         ),
+        ["transactions", _, "state-changes"] => {
+            let hash = a.as_deref().ok_or(INVALID)?;
+            let mut items = sqlx::query_scalar::<_, V>(
+                "SELECT jsonb_build_object('address',cl_address(t.from_address),'balance_before',null,'balance_after',null,'change',('-'||t.value::text),'is_miner',false,'token',null,'token_id',null,'type','coin','ui_multiplier',null)
+                 FROM explorer_txs x JOIN transactions t USING(tx_hash) WHERE x.tx_hash=$1 AND t.value>0
+                 UNION ALL
+                 SELECT jsonb_build_object('address',cl_address(t.to_address),'balance_before',null,'balance_after',null,'change',t.value::text,'is_miner',false,'token',null,'token_id',null,'type','coin','ui_multiplier',null)
+                 FROM explorer_txs x JOIN transactions t USING(tx_hash) WHERE x.tx_hash=$1 AND t.value>0 AND t.to_address IS NOT NULL
+                 UNION ALL
+                 SELECT jsonb_build_object('address',item->'from','balance_before',null,'balance_after',null,'change',('-'||coalesce(item->'total'->>'value',item->'total'->>'token_id','0')),'is_miner',false,'token',item->'token','token_id',item->'total'->>'token_id','type','token','ui_multiplier',null)
+                 FROM explorer_transfers WHERE tx_hash=$1
+                 UNION ALL
+                 SELECT jsonb_build_object('address',item->'to','balance_before',null,'balance_after',null,'change',coalesce(item->'total'->>'value',item->'total'->>'token_id','0'),'is_miner',false,'token',item->'token','token_id',item->'total'->>'token_id','type','token','ui_multiplier',null)
+                 FROM explorer_transfers WHERE tx_hash=$1",
+            )
+            .bind(hash)
+            .fetch_all(p)
+            .await
+            .map_err(db)?;
+            let skip = params.get("state_changes_count").map(|n| number(n)).transpose()?.unwrap_or(0) as usize;
+            if skip > items.len() {
+                items.clear();
+            } else {
+                items.drain(..skip.min(items.len()));
+            }
+            let more = items.len() > limit as usize;
+            items.truncate(limit as usize);
+            return Ok(json!({"items":items,"next_page_params": more.then_some(json!({"state_changes_count": skip + limit as usize, "items_count": limit}))}));
+        }
+        ["transactions", _, "summary"] => {
+            let tx = one!("SELECT item FROM explorer_txs WHERE tx_hash=$1", a)?;
+            if param("just_request_body") == "true" {
+                return Ok(json!({"data":{"hash":tx["hash"],"from":tx["from"],"to":tx["to"],"value":tx["value"],"method":tx["method"]}}));
+            }
+            return Ok(json!({"data":{"summaries":[{
+                "summary_template":"{action_type} {amount} from {sender} to {receiver}",
+                "summary_template_variables":{
+                    "action_type":{"type":"string","value": if tx["to"].is_null() {"Contract creation"} else if tx["method"].is_null() {"Transfer"} else {"Contract call"}},
+                    "amount":{"type":"currency","value":tx["value"]},
+                    "sender":{"type":"address","value":tx["from"]},
+                    "receiver":{"type":"address","value":tx["to"]}
+                }
+            }]}}));
+        }
+        ["transactions", _, "blobs"] => {
+            return Ok(json!({"items":[],"next_page_params":null}));
+        }
+        ["blobs", hash] => {
+            let _ = bytes(hash, 32)?;
+            return Ok(json!({"hash":hash,"data":null}));
+        }
+        ["blocks", _, "beacon", "deposits"] => {
+            return Ok(json!({"items":[],"next_page_params":null}));
+        }
+        ["stats", "hot-smart-contracts"] => {
+            let scale = match param("scale") {
+                "5m" => "5 minutes",
+                "1h" => "1 hour",
+                "3h" => "3 hours",
+                "1d" | "" => "1 day",
+                "7d" => "7 days",
+                "30d" => "30 days",
+                _ => return Err(INVALID),
+            };
+            sqlx::query_scalar(include_str!("sql/hot_contracts.sql"))
+                .bind(scale)
+                .bind(params.get("transactions_count").map(|n| number(n)).transpose()?)
+                .bind(
+                    params
+                        .get("contract_address_hash")
+                        .map(|v| bytes(v, 20))
+                        .transpose()?,
+                )
+                .bind(param("sort"))
+                .bind(limit + 1)
+                .bind(offset)
+                .fetch_all(p)
+                .await
+                .map_err(db)?
+        }
+        ["advanced-filters"] => {
+            sqlx::query_scalar(include_str!("sql/advanced_feed.sql"))
+                .bind(params.get("age_from").map(String::as_str))
+                .bind(params.get("age_to").map(String::as_str))
+                .bind(param("transaction_types").to_ascii_uppercase())
+                .bind(
+                    params
+                        .get("from_address_hashes_to_include")
+                        .or(params.get("address"))
+                        .map(|v| bytes(v.split(',').next().unwrap_or(""), 20))
+                        .transpose()?,
+                )
+                .bind(
+                    params
+                        .get("token_contract_address_hashes_to_include")
+                        .map(|v| bytes(v.split(',').next().unwrap_or(""), 20))
+                        .transpose()?,
+                )
+                .bind(params.get("block_number").map(|n| number(n)).transpose()?.unwrap_or(i64::MAX))
+                .bind(params.get("transaction_index").map(|n| number(n)).transpose()?.unwrap_or(i64::from(i32::MAX)) as i32)
+                .bind(params.get("index").map(|n| number(n)).transpose()?.unwrap_or(i64::from(i32::MAX)) as i32)
+                .bind(i32::MAX)
+                .bind(limit + 1)
+                .bind(offset)
+                .fetch_all(p)
+                .await
+                .map_err(db)?
+        }
         ["internal-transactions"] => {
             a=params.get("transaction_hash").map(|v|bytes(v,32)).transpose()?;
-            rows!("SELECT item FROM explorer_internal WHERE ($8 OR value<>0) AND ($1 IS NULL OR tx_hash=$1) ORDER BY height DESC,tx_index DESC,trace_index")
+            sqlx::query_scalar(include_str!("sql/internal_feed.sql"))
+                .bind(params.get("block_number").map(|n| number(n)).transpose()?.unwrap_or(i64::MAX))
+                .bind(params.get("transaction_index").or(params.get("index")).map(|n| number(n)).transpose()?.unwrap_or(i64::from(i32::MAX)) as i32)
+                .bind(params.get("internal_transaction_index").map(|n| number(n)).transpose()?.unwrap_or(i64::from(i32::MAX)) as i32)
+                .bind(include_zero)
+                .bind(Option::<Vec<u8>>::None)
+                .bind("")
+                .bind(a.as_deref())
+                .bind(limit+1)
+                .bind(offset)
+                .fetch_all(p).await.map_err(db)?
         },
-        ["token-transfers"] => rows!(
-            "SELECT item FROM explorer_transfers WHERE (cardinality($9)=0 OR standard=ANY($9)) ORDER BY height DESC,tx_index DESC,log_index DESC,batch_index"
-        ),
+        ["token-transfers"] => sqlx::query_scalar(include_str!("sql/transfers_feed.sql"))
+            .bind(params.get("block_number").map(|n| number(n)).transpose()?.unwrap_or(i64::MAX))
+            .bind(params.get("transaction_index").map(|n| number(n)).transpose()?.unwrap_or(i64::from(i32::MAX)) as i32)
+            .bind(params.get("index").map(|n| number(n)).transpose()?.unwrap_or(i64::from(i32::MAX)) as i32)
+            .bind(params.get("batch_log_index").map(|n| number(n)).transpose()?.unwrap_or(i64::from(i32::MAX)) as i32)
+            .bind(token_filter.as_deref())
+            .bind(Option::<Vec<u8>>::None)
+            .bind("")
+            .bind(Option::<String>::None)
+            .bind(&token_types)
+            .bind(limit+1)
+            .bind(offset)
+            .fetch_all(p).await.map_err(db)?,
         ["withdrawals"] => {
-            rows!("SELECT item FROM explorer_withdrawals ORDER BY withdrawal_index DESC")
+            rows!("SELECT item FROM explorer_withdrawals ORDER BY height DESC,withdrawal_index DESC")
         }
         ["withdrawals", "counters"] => {
             return one!(
@@ -431,21 +595,50 @@ pub async fn get(p: &PgPool, path: &str, params: &Params, csv: bool) -> Result<V
            if !matches!(param("filter"),""|"to"|"from"){return Err(INVALID)}
            sqlx::query_scalar(include_str!("sql/address_feed.sql")).bind(&a).bind(before).bind(position).bind(param("filter")).bind(limit+1).bind(offset).fetch_all(p).await.map_err(db)?
         },
-        ["addresses", _, "internal-transactions"] => rows!(
-            "SELECT item FROM explorer_internal WHERE ($8 OR value<>0) AND ((from_address=$1 AND $4<>'to') OR (to_address=$1 AND $4<>'from')) ORDER BY height DESC,tx_index DESC,trace_index"
-        ),
-        ["addresses", _, "token-transfers"] => rows!(
-            "SELECT item FROM explorer_transfers WHERE ((sender=$1 AND $4<>'to') OR (recipient=$1 AND $4<>'from')) AND ($10 IS NULL OR contract=$10) AND (cardinality($9)=0 OR standard=ANY($9)) ORDER BY height DESC,tx_index DESC,log_index DESC,batch_index"
-        ),
+        ["addresses", _, "internal-transactions"] => sqlx::query_scalar(include_str!("sql/internal_feed.sql"))
+            .bind(params.get("block_number").map(|n| number(n)).transpose()?.unwrap_or(i64::MAX))
+            .bind(params.get("transaction_index").map(|n| number(n)).transpose()?.unwrap_or(i64::from(i32::MAX)) as i32)
+            .bind(params.get("index").map(|n| number(n)).transpose()?.unwrap_or(i64::from(i32::MAX)) as i32)
+            .bind(include_zero)
+            .bind(a.as_deref())
+            .bind(param("filter"))
+            .bind(Option::<Vec<u8>>::None)
+            .bind(limit+1)
+            .bind(offset)
+            .fetch_all(p).await.map_err(db)?,
+        ["addresses", _, "token-transfers"] => sqlx::query_scalar(include_str!("sql/transfers_feed.sql"))
+            .bind(params.get("block_number").map(|n| number(n)).transpose()?.unwrap_or(i64::MAX))
+            .bind(params.get("transaction_index").map(|n| number(n)).transpose()?.unwrap_or(i64::from(i32::MAX)) as i32)
+            .bind(params.get("index").map(|n| number(n)).transpose()?.unwrap_or(i64::from(i32::MAX)) as i32)
+            .bind(params.get("batch_log_index").map(|n| number(n)).transpose()?.unwrap_or(i64::from(i32::MAX)) as i32)
+            .bind(token_filter.as_deref())
+            .bind(a.as_deref())
+            .bind(param("filter"))
+            .bind(Option::<String>::None)
+            .bind(&token_types)
+            .bind(limit+1)
+            .bind(offset)
+            .fetch_all(p).await.map_err(db)?,
         ["addresses", _, "blocks-validated"] => rows!(
             "SELECT item FROM explorer_blocks WHERE miner=$1 AND canonical ORDER BY height DESC"
         ),
-        ["addresses", _, "logs"] => rows!(
-            "SELECT item FROM explorer_logs WHERE emitter=$1 ORDER BY height DESC,tx_index DESC,log_index DESC"
-        ),
+        ["addresses", _, "logs"] => sqlx::query_scalar(include_str!("sql/logs_feed.sql"))
+            .bind(a.as_deref())
+            .bind(params.get("block_number").map(|n| number(n)).transpose()?.unwrap_or(i64::MAX))
+            .bind(params.get("transaction_index").map(|n| number(n)).transpose()?.unwrap_or(i64::from(i32::MAX)) as i32)
+            .bind(params.get("index").map(|n| number(n)).transpose()?.unwrap_or(i64::from(i32::MAX)) as i32)
+            .bind(limit+1)
+            .bind(offset)
+            .fetch_all(p).await.map_err(db)?,
         ["addresses", _, "withdrawals"] => rows!(
-            "SELECT item FROM explorer_withdrawals WHERE address=$1 ORDER BY withdrawal_index DESC"
+            "SELECT item FROM explorer_withdrawals WHERE address=$1 ORDER BY height DESC,withdrawal_index DESC"
         ),
+        ["addresses", _, "nft", "collections"] => rows!(
+            "SELECT jsonb_build_object('token',t.item,'amount',count(*)::text,'token_instances',coalesce(jsonb_agg(i.item ORDER BY i.token_id) FILTER (WHERE i.token_id IS NOT NULL),'[]')) FROM explorer_instances i JOIN explorer_tokens t USING(contract) WHERE i.owner=$1 AND (cardinality($9)=0 OR t.standard=ANY($9)) GROUP BY t.item,i.contract ORDER BY i.contract"
+        ),
+        ["addresses", _, "beacon", "deposits"] => {
+            return Ok(json!({"items":[],"next_page_params":null}));
+        }
         ["addresses", _, "tokens"] | ["addresses", _, "token-balances"] => rows!(
             "SELECT jsonb_build_object('token',item,'value',value::text,'token_id',token_id::text,'token_instance',null) FROM current_balances JOIN explorer_tokens USING(contract) WHERE address=$1 AND value>0 AND (cardinality($9)=0 OR standard=ANY($9)) ORDER BY contract,token_id"
         ),
@@ -468,12 +661,48 @@ pub async fn get(p: &PgPool, path: &str, params: &Params, csv: bool) -> Result<V
                 a
             );
         }
-        ["tokens", _, "holders"] | ["tokens", _, "instances", _, "holders"] => rows!(
-            "SELECT jsonb_build_object('address',cl_address(address),'value',value::text,'token_id',token_id::text,'is_burn_address',false) FROM (SELECT address,value,token_id FROM current_balances WHERE contract=$1 AND value>0 AND ($3 IS NULL OR token_id=$3::numeric) UNION ALL SELECT owner,1,token_id FROM token_instances WHERE contract=$1 AND owner IS NOT NULL AND token_id=$3::numeric) holders ORDER BY value DESC,address,token_id"
-        ),
-        ["tokens", _, "transfers"] | ["tokens", _, "instances", _, "transfers"] => rows!(
-            "SELECT item FROM explorer_transfers WHERE contract=$1 AND ($3 IS NULL OR token_id=$3::numeric) ORDER BY height DESC,tx_index DESC,log_index DESC,batch_index"
-        ),
+        ["tokens", _, "holders"] | ["tokens", _, "instances", _, "holders"] => sqlx::query_scalar(include_str!("sql/holders_feed.sql"))
+            .bind(a.as_deref())
+            .bind(id.as_deref())
+            .bind(params.get("value").map(String::as_str))
+            .bind(
+                params
+                    .get("address_hash")
+                    .or(params.get("hash"))
+                    .map(|v| bytes(v, 20))
+                    .transpose()?,
+            )
+            .bind(limit+1)
+            .bind(offset)
+            .fetch_all(p).await.map_err(db)?,
+        ["tokens", _, "transfers"] | ["tokens", _, "instances", _, "transfers"] => sqlx::query_scalar(include_str!("sql/transfers_feed.sql"))
+            .bind(params.get("block_number").map(|n| number(n)).transpose()?.unwrap_or(i64::MAX))
+            .bind(params.get("transaction_index").map(|n| number(n)).transpose()?.unwrap_or(i64::from(i32::MAX)) as i32)
+            .bind(params.get("index").map(|n| number(n)).transpose()?.unwrap_or(i64::from(i32::MAX)) as i32)
+            .bind(params.get("batch_log_index").map(|n| number(n)).transpose()?.unwrap_or(i64::from(i32::MAX)) as i32)
+            .bind(a.as_deref())
+            .bind(Option::<Vec<u8>>::None)
+            .bind("")
+            .bind(id.as_deref())
+            .bind(&token_types)
+            .bind(limit+1)
+            .bind(offset)
+            .fetch_all(p).await.map_err(db)?,
+        ["tokens", _, "instances", _, "media-type"] => {
+            let mime: Option<String> = sqlx::query_scalar(
+                "SELECT mime FROM nft_images i JOIN blocks b ON b.hash=i.block_hash AND b.canonical WHERE i.contract=$1 AND i.token_id=$2::text::numeric ORDER BY b.height DESC LIMIT 1",
+            )
+            .bind(a.as_deref())
+            .bind(id.as_deref())
+            .fetch_optional(p)
+            .await
+            .map_err(db)?;
+            let image = mime.as_deref().map(|m| if m.starts_with("image/") { "image" } else if m.starts_with("video/") { "video" } else { "html" });
+            return Ok(json!({"image_media_type":image,"animation_media_type":null}));
+        }
+        ["tokens", _, "ui-multiplier-changes"] => {
+            return Ok(json!({"items":[],"next_page_params":null}));
+        }
         ["tokens", _, "instances", _, "transfers-count"] => {
             return one!(
                 "SELECT jsonb_build_object('transfers_count',count(*)) FROM explorer_transfers WHERE contract=$1 AND token_id=$2::text::numeric",
@@ -491,6 +720,9 @@ pub async fn get(p: &PgPool, path: &str, params: &Params, csv: bool) -> Result<V
             return one!(
                 "SELECT jsonb_build_object('smart_contracts',count(*)::text,'verified_smart_contracts',(SELECT count(*)::text FROM current_verifications)) FROM current_contract_codes"
             );
+        }
+        ["smart-contracts", _, "audit-reports"] => {
+            return Ok(json!([]));
         }
         ["smart-contracts", _] => {
             return one!(
@@ -515,6 +747,19 @@ pub async fn get(p: &PgPool, path: &str, params: &Params, csv: bool) -> Result<V
     let next=list.last().filter(|_|more).map(|last|{
         if block_feed{json!({"block_number":last["height"],"items_count":limit})}
         else if tx_feed{json!({"block_number":last["block_number"],"index":last["position"],"items_count":limit})}
+        else if matches!(route, ["token-transfers"] | ["addresses", _, "token-transfers"] | ["tokens", _, "transfers"] | ["tokens", _, "instances", _, "transfers"]) {
+            json!({"block_number":last["block_number"],"transaction_index":last["transaction_index"],"index":last["log_index"],"batch_log_index":last["batch_index"],"items_count":limit})
+        } else if matches!(route, ["internal-transactions"] | ["addresses", _, "internal-transactions"]) {
+            json!({"block_number":last["block_number"],"transaction_index":last["transaction_index"],"index":last["index"],"internal_transaction_index":last["index"],"items_count":limit})
+        } else if matches!(route, ["addresses", _, "logs"]) {
+            json!({"block_number":last["block_number"],"transaction_index":last["transaction_index"],"index":last["index"],"items_count":limit})
+        } else if matches!(route, ["tokens", _, "holders"] | ["tokens", _, "instances", _, "holders"]) {
+            json!({"value":last["value"],"address_hash":last["address"]["hash"],"items_count":limit})
+        } else if matches!(route, ["advanced-filters"]) {
+            json!({"block_number":last["block_number"],"transaction_index":last["transaction_index"],"index":last["log_index"],"items_count":limit})
+        } else if matches!(route, ["stats", "hot-smart-contracts"]) {
+            json!({"transactions_count":last["transactions_count"],"contract_address_hash":last["address"]["hash"],"items_count":limit})
+        }
         else{json!({"offset":offset+limit,"items_count":offset+limit})}
     });
     Ok(json!({"items":list,"next_page_params":next}))

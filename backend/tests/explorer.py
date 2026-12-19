@@ -34,11 +34,12 @@ def check(address, tx, sql):
     assert get("transactions/"+tx+"/raw-trace")[0]["calls"][0]["value"]=="0x2"
     assert get("transactions/"+tx+"/logs")["items"][0]["decoded"]["parameters"][2]["value"]=="0"
     assert float(get("stats/charts/market")["chart_data"][0]["closing_price"])==12.5
-    sql("""INSERT INTO logs SELECT block_hash,tx_index,9,emitter,
+    sql("""INSERT INTO logs(block_hash,tx_index,log_index,emitter,topic0,topic1,topic2,topic3,data)
+      SELECT block_hash,tx_index,9,emitter,
       decode('49628fd1471006c1482da88028e9ce4dbb080b815c9b0344d39e5a8e6ec1419f','hex'),
       decode(repeat('aa',32),'hex'),topic2,topic1,
       decode(repeat('00',32)||repeat('00',31)||'01'||repeat('00',31)||'07'||repeat('00',31)||'03','hex')
-      FROM logs JOIN blocks ON hash=block_hash WHERE canonical AND height=15 AND log_index=0""")
+      FROM logs JOIN blocks ON hash=block_hash WHERE canonical AND blocks.height=15 AND log_index=0""")
     route="proxy/account-abstraction/operations"
     assert get(route)["items"]==[]
     sql("INSERT INTO entry_points SELECT DISTINCT emitter,'v0.7' FROM logs WHERE log_index=9")
@@ -53,6 +54,23 @@ def check(address, tx, sql):
     assert get("blocks?limit=2&block_number=14")["items"][0]["height"] == 13
     assert get("blocks/19/countdown")["remaining_blocks_count"]=="4"
     assert get("config/indexer")["indexer_enabled"]
+    assert get("config/csv-export")["limit"]==10000
+    assert get("config/backend")["chain_type"]=="default"
+    assert "flattened-code" in get("smart-contracts/verification/config")["verification_options"]
+    assert get("stats/charts/secondary-coin-market")["chart_data"]==[]
+    assert get("tokens/bridged")["items"]==[]
+    assert get("beacon/deposits")["items"]==[]
+    assert get("advanced-filters/methods")["items"]
+    assert isinstance(get("advanced-filters")["items"], list)
+    assert isinstance(get("stats/hot-smart-contracts?scale=1d")["items"], list)
+    assert get("addresses/"+address+"/nft/collections")["items"] is not None
+    assert get("transactions/"+tx+"/state-changes")["items"] is not None
+    assert get("transactions/"+tx+"/summary")["data"]["summaries"]
+    assert get("tokens/"+erc721+"/instances/0/media-type")["animation_media_type"] is None
+    page=get("token-transfers?limit=1")
+    if page["next_page_params"]:
+        nxt=page["next_page_params"]
+        get("token-transfers?limit=1&block_number=%s&transaction_index=%s&index=%s&batch_log_index=%s"%(nxt["block_number"],nxt["transaction_index"],nxt["index"],nxt["batch_log_index"]))
     assert get("stats")["total_blocks"]=="16" and get("stats")["total_transactions"]=="3"
     assert get("main-page/indexing-status")["finished_indexing"]
     assert get("transactions?limit=1")["next_page_params"]["block_number"]==15

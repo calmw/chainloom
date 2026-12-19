@@ -8,13 +8,14 @@ mod channels;
 mod compat;
 mod read;
 mod v2;
+mod verify;
 pub fn router(queries: Option<Queries>) -> Router {
     let bus = channels::start(queries.as_ref().map(|q| q.0.pool().clone()));
     Router::new()
         .merge(
             Router::new()
                 .route("/socket/v2/websocket", get(channels::upgrade))
-                .with_state(bus),
+                .with_state(bus.clone()),
         )
         .route("/health/live", get(|| async { "ok" }))
         .route("/health/ready", get(ready))
@@ -43,11 +44,22 @@ pub fn router(queries: Option<Queries>) -> Router {
             "/api/v2/main-page/transactions/watchlist",
             get(account::handle),
         )
+        .route(
+            "/api/v2/smart-contracts/{address}/verification/via/{method}",
+            axum::routing::post(verify::submit),
+        )
         .route("/api/v2/{*path}", get(v2::handler))
+        .layer(axum::Extension(bus))
         .layer(
             tower_http::cors::CorsLayer::new()
                 .allow_origin(tower_http::cors::Any)
-                .allow_methods([axum::http::Method::GET])
+                .allow_methods([
+                    axum::http::Method::GET,
+                    axum::http::Method::POST,
+                    axum::http::Method::PUT,
+                    axum::http::Method::DELETE,
+                    axum::http::Method::PATCH,
+                ])
                 .allow_headers(tower_http::cors::Any),
         )
         .with_state(queries)
