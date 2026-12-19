@@ -137,6 +137,25 @@ pub fn start(pool: Option<PgPool>) -> Bus {
                         "new_blocks_count",
                         json!({"count":1,"type":"block"}),
                     );
+                    if let Some(hash) = b["hash"].as_str() {
+                        emit(
+                            &format!("rewards:{hash}"),
+                            "reward",
+                            json!({"reward": b["rewards"]}),
+                        );
+                    }
+                    if let Ok(Some(rate)) = sqlx::query_scalar::<_, Option<String>>(
+                        "SELECT closing_price::text FROM native_market_history WHERE day BETWEEN current_date-1 AND current_date ORDER BY day DESC LIMIT 1",
+                    )
+                    .fetch_optional(&pool)
+                    .await
+                    {
+                        emit(
+                            "exchange_rate:new_rate",
+                            "new_rate",
+                            json!({"exchange_rate": rate}),
+                        );
+                    }
                     if !items.is_empty() {
                         emit(
                             "transactions:new_transaction",
@@ -164,6 +183,15 @@ pub fn start(pool: Option<PgPool>) -> Bus {
                                     "collated",
                                     json!({"block":b,"average_block_time":avg}),
                                 );
+                                if let Ok(Some(trace)) = sqlx::query_scalar::<_, Value>(
+                                    "SELECT jsonb_build_array(root) FROM call_traces JOIN canonical_transactions USING(block_hash,tx_index) WHERE tx_hash=decode($1,'hex')",
+                                )
+                                .bind(h.trim_start_matches("0x"))
+                                .fetch_optional(&pool)
+                                .await
+                                {
+                                    emit(&format!("transactions:{h}"), "raw_trace", trace);
+                                }
                             }
                         }
                     }
@@ -188,7 +216,7 @@ async fn session(mut socket: WebSocket, mut rx: broadcast::Receiver<Event>) {
         let Ok((join,r,topic,event,_))=serde_json::from_str::<(Value,Value,String,String,Value)>(&text) else{break};
         let ok=match event.as_str(){
         "heartbeat"=>topic=="phoenix",
-        "phx_join" if topics.len()<100 && (["addresses:","tokens:"].iter().any(|prefix| topic.strip_prefix(prefix).is_some_and(|a|v2::bytes(a,20).is_ok())) ||matches!(topic.as_str(),"blocks:new_block"|"blocks:indexing"|"blocks:indexing_internal_transactions"|"transactions:new_transaction"|"transactions:new_transaction_feed"|"transactions:new_pending_transaction")||topic.strip_prefix("transactions:").is_some_and(|h|v2::bytes(h,32).is_ok()))=>{
+        "phx_join" if topics.len()<100 && (["addresses:","tokens:","token_instances:"].iter().any(|prefix| topic.strip_prefix(prefix).is_some_and(|a|v2::bytes(a,20).is_ok())) ||matches!(topic.as_str(),"blocks:new_block"|"blocks:indexing"|"blocks:indexing_internal_transactions"|"transactions:new_transaction"|"transactions:new_transaction_feed"|"transactions:new_pending_transaction"|"exchange_rate:new_rate")||topic.strip_prefix("transactions:").is_some_and(|h|v2::bytes(h,32).is_ok())||topic.strip_prefix("rewards:").is_some_and(|h|v2::bytes(h,32).is_ok()))=>{
         topics.insert(topic.to_lowercase(),join.clone());true
         }
         "phx_leave"=>topics.remove(&topic.to_lowercase()).is_some(),
