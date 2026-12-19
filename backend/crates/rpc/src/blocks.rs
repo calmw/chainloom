@@ -165,6 +165,9 @@ pub struct TokenMetadata {
     pub supply: U256,
 }
 fn abi_text(bytes: Vec<u8>) -> Option<String> {
+    abi_string(bytes, 1024)
+}
+fn abi_string(bytes: Vec<u8>, max: usize) -> Option<String> {
     let data = if bytes.len() == 32 {
         &bytes[..bytes.iter().position(|&b| b == 0).unwrap_or(32)]
     } else {
@@ -172,7 +175,7 @@ fn abi_text(bytes: Vec<u8>) -> Option<String> {
             return None;
         }
         let len = usize::try_from(U256::from_be_slice(&bytes[32..64])).ok()?;
-        if len > 1024 {
+        if len > max {
             return None;
         }
         bytes.get(64..64 + len)?
@@ -190,7 +193,7 @@ impl AlloyProvider {
             .map_err(|_| anyhow::anyhow!("balance unavailable"))?;
         Ok(v.parse()?)
     }
-    async fn call(&self, a: Address, b: B256, data: &str) -> Result<Vec<u8>> {
+    pub async fn call(&self, a: Address, b: B256, data: &str) -> Result<Vec<u8>> {
         let tag = serde_json::json!({"blockHash":b,"requireCanonical":true});
         let req = serde_json::json!({"to":a,"data":data,"gas":"0x30d40"});
         let v: String = self
@@ -270,5 +273,86 @@ impl AlloyProvider {
             rows.push(serde_json::json!({"txHash":tx,"result":result}));
         }
         Ok(rows)
+    }
+}
+
+impl AlloyProvider {
+    pub async fn pending(&self) -> Result<Value> {
+        use serde_json::json;
+        let block: Value = self
+            .0
+            .request("eth_getBlockByNumber", ("pending", true))
+            .await
+            .map_err(|_| anyhow::anyhow!("pending payload unavailable"))?;
+        let mut items = vec![];
+        for t in array(&block["transactions"])? {
+            let addr = |s: &Value| -> Result<Value> {
+                if s.is_null() {
+                    return Ok(Value::Null);
+                }
+                let a = s.as_str().context("address")?.parse::<Address>()?;
+                Ok(
+                    json!({"hash":a,"implementations":[],"private_tags":[],"public_tags":[],"watchlist_names":[],"name":null,"is_contract":null,"is_verified":null}),
+                )
+            };
+            let qty = |s: &Value| -> Result<String> {
+                Ok(s.as_str().context("quantity")?.parse::<U256>()?.to_string())
+            };
+            items.push(json!({"hash":hash(&t["hash"])?,"from":addr(&t["from"])?,"to":addr(&t["to"])?,
+            "gas_limit":qty(&t["gas"])?,"gas_price":qty(&t["gasPrice"]).ok(),"nonce":num(&t["nonce"])?,
+            "value":qty(&t["value"])?,"raw_input":t["input"],"timestamp":null,"block_number":null,"confirmations":0,
+            "result":"pending","status":null,"position":null,"transaction_types":[],"confirmation_duration":[],"token_transfers":[],
+            "fee":{"type":"maximum","value":null}}));
+        }
+        Ok(Value::Array(items))
+    }
+    pub async fn nft_uri(
+        &self,
+        contract: Address,
+        id: U256,
+        multi: bool,
+        b: B256,
+    ) -> Result<String> {
+        let selector = if multi { "0e89341c" } else { "c87b56dd" };
+        let arg = hex::encode(id.to_be_bytes::<32>());
+        let data = self
+            .call(contract, b, &format!("0x{selector}{arg}"))
+            .await?;
+        let uri = abi_string(data, 65536).context("invalid token URI")?;
+        Ok(if multi {
+            uri.replace("{id}", &arg)
+        } else {
+            uri
+        })
+    }
+    pub async fn uncle(&self, block: B256, index: u32, expected: B256) -> Result<(i64, Value)> {
+        let h: Value = self
+            .0
+            .request(
+                "eth_getUncleByBlockHashAndIndex",
+                (block, format!("{index:#x}")),
+            )
+            .await
+            .map_err(|_| anyhow::anyhow!("uncle unavailable"))?;
+        ensure!(hash(&h["hash"])? == expected, "wrong uncle hash");
+        let height = i64::try_from(num(&h["number"])?)?;
+        let mut item = serde_json::json!({"type":"uncle","hash":expected,"height":height,"parent_hash":h["parentHash"],
+        "miner":{"hash":h["miner"],"implementations":[],"private_tags":[],"public_tags":[],"watchlist_names":[]},
+        "size":num(&h["size"]).ok(),"transactions_count":0,"rewards":[],"uncles_hashes":[],"nonce":h["nonce"],
+        "timestamp":num(&h["timestamp"])?});
+        for (src, key) in [
+            ("gasLimit", "gas_limit"),
+            ("gasUsed", "gas_used"),
+            ("difficulty", "difficulty"),
+        ] {
+            item[key] = Value::String(
+                h[src]
+                    .as_str()
+                    .context("quantity")?
+                    .parse::<U256>()?
+                    .to_string(),
+            );
+        }
+        Ok((height, item))
     }
 }

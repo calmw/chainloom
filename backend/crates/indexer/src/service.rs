@@ -227,6 +227,22 @@ pub async fn run(
     sync_head(&mut db, &node, start, first).await?;
     let mut audit = tokio::time::interval(Duration::from_secs(60));
     audit.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    let mut pending = JoinSet::new();
+    if std::env::var("INDEX_PENDING").as_deref() == Ok("true") {
+        let rpc = node.clone();
+        pending.spawn(async move{
+            loop {
+                if let Ok(Ok(items))=timeout(Duration::from_secs(5),rpc.pending()).await{
+                    let write=async {
+                        let mut conn=PgConnection::connect(&url).await?;
+                        sqlx::query("INSERT INTO pending_payload(items) VALUES($1) ON CONFLICT(singleton) DO UPDATE SET items=excluded.items,observed_at=now()").bind(items).execute(&mut conn).await
+                    };
+                    if !matches!(timeout(Duration::from_secs(5),write).await,Ok(Ok(_))){tracing::warn!("pending snapshot write failed");}
+                }
+                tokio::time::sleep(Duration::from_secs(5)).await;
+            }
+        });
+    }
     let mut turn = 0u64;
     loop {
         tokio::select! {
@@ -267,6 +283,7 @@ pub async fn run(
             });
         }
     }
+    pending.shutdown().await;
     workers.shutdown().await;
     db.close().await?;
     Ok(())

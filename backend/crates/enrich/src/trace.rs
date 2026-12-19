@@ -2,7 +2,7 @@ use anyhow::{Context, Result, ensure};
 use chainloom_chain::{Address, U256, hex};
 use serde_json::{Value, json};
 
-pub fn flatten(results: Vec<Value>, hashes: Vec<Vec<u8>>) -> Result<Value> {
+pub fn flatten(results: &[Value], hashes: Vec<Vec<u8>>) -> Result<Value> {
     ensure!(results.len() == hashes.len(), "trace count mismatch");
     let mut rows = vec![];
     for (pos, (entry, hash)) in results.iter().zip(hashes).enumerate() {
@@ -65,9 +65,9 @@ mod tests {
     #[test]
     fn reverted() {
         let entry = json!({"txHash":"0xaa","result":{"type":"CALL","error":"reverted","calls":[{"type":"CALL","calls":[{"type":"CREATE"}]}]}});
-        let rows = flatten(vec![entry.clone()], vec![vec![170]]).unwrap();
+        let rows = flatten(std::slice::from_ref(&entry), vec![vec![170]]).unwrap();
         assert_eq!(rows[1]["path"], json!([0, 0]));
         assert_eq!(rows[1]["error"], "ancestor reverted");
-        assert!(flatten(vec![entry], vec![vec![171]]).is_err());
+        assert!(flatten(&[entry], vec![vec![171]]).is_err());
     }
 }

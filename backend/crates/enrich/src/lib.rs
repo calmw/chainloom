@@ -85,7 +85,9 @@ pub async fn run(
 }
 
 enum Snapshot {
-    Trace(serde_json::Value),
+    Uncle(i64, serde_json::Value),
+    Document(String, String, Option<serde_json::Value>),
+    Trace(serde_json::Value, Vec<serde_json::Value>),
     TokenBalance(Option<chainloom_chain::U256>, chainloom_chain::U256),
     Code(Vec<u8>),
     Balance(chainloom_chain::U256),
@@ -98,6 +100,37 @@ async fn fetch(
     pool: &PgPool,
     b: B256,
 ) -> Result<Snapshot> {
+    if kind == "uncle" {
+        ensure!(key.len() == 36, "bad uncle key");
+        let (height, item) = node
+            .uncle(
+                b,
+                u32::from_be_bytes(key[..4].try_into()?),
+                B256::from_slice(&key[4..]),
+            )
+            .await?;
+        return Ok(Snapshot::Uncle(height, item));
+    }
+    if kind == "nft_uri" {
+        use base64::Engine;
+        ensure!(key.len() > 21, "bad NFT key");
+        let id = std::str::from_utf8(&key[21..])?;
+        let uri = node
+            .nft_uri(
+                Address::from_slice(&key[..20]),
+                id.parse()?,
+                key[20] == 1,
+                b,
+            )
+            .await?;
+        // Do not fetch arbitrary URLs supplied by contracts.
+        let doc = uri
+            .strip_prefix("data:application/json;base64,")
+            .and_then(|s| base64::engine::general_purpose::STANDARD.decode(s).ok())
+            .and_then(|v| serde_json::from_slice::<serde_json::Value>(&v).ok())
+            .filter(|v| v.is_object() && !v.to_string().contains(r"\u0000"));
+        return Ok(Snapshot::Document(id.to_owned(), uri, doc));
+    }
     if kind == "trace" {
         let hashes = sqlx::query_scalar(
             "SELECT tx_hash FROM tx_inclusions WHERE block_hash=$1 ORDER BY tx_index",
@@ -105,10 +138,9 @@ async fn fetch(
         .bind(b.as_slice())
         .fetch_all(pool)
         .await?;
-        return Ok(Snapshot::Trace(trace::flatten(
-            node.trace_block(b, &hashes).await?,
-            hashes,
-        )?));
+        let raw = node.trace_block(b, &hashes).await?;
+        let rows = trace::flatten(&raw, hashes)?;
+        return Ok(Snapshot::Trace(rows, raw));
     }
     if kind == "token_balance" {
         ensure!(key.len() >= 40, "invalid asset key");
@@ -144,7 +176,16 @@ async fn save(
     hash: &[u8],
 ) -> Result<()> {
     match snapshot {
-        Snapshot::Trace(rows) => {
+        Snapshot::Uncle(height, item) => {
+            sqlx::query("INSERT INTO uncle_headers VALUES($1,$2,$3,$4,jsonb_set($5,'{timestamp}',to_jsonb(to_timestamp(($5->>'timestamp')::bigint)))) ON CONFLICT DO NOTHING")
+    .bind(hash).bind(i32::from_be_bytes(key[..4].try_into()?)).bind(&key[4..]).bind(height).bind(item).execute(db).await?;
+        }
+        Snapshot::Document(id, uri, doc) => {
+            sqlx::query("INSERT INTO nft_documents VALUES($1,$2::text::numeric,$3,$4,$5) ON CONFLICT DO NOTHING").bind(&key[..20]).bind(id).bind(hash).bind(uri).bind(doc).execute(db).await?;
+        }
+        Snapshot::Trace(rows, raw) => {
+            sqlx::query("INSERT INTO call_traces SELECT $1,(n-1)::int,entry->'result' FROM jsonb_array_elements($2) WITH ORDINALITY AS x(entry,n) ON CONFLICT DO NOTHING")
+                .bind(hash).bind(serde_json::Value::Array(raw)).execute(&mut *db).await?;
             sqlx::query(include_str!("sql/traces.sql"))
                 .bind(hash)
                 .bind(rows)

@@ -128,3 +128,8 @@ impl ReadStore {
         sqlx::query_scalar("SELECT jsonb_build_object('owner','0x'||encode(owner,'hex'),'token_id',token_id::text,'height',source_height,'block_hash','0x'||encode(source_block,'hex')) FROM token_instances WHERE contract=$1 AND token_id=$2::text::numeric").bind(address).bind(id).fetch_optional(&self.0).await
     }
 }
+impl ReadStore {
+    pub fn pool(&self) -> &PgPool {
+        &self.0
+    }
+}

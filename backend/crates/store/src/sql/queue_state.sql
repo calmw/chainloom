@@ -2,6 +2,7 @@
 WITH targets AS (
  SELECT DISTINCT 'native_balance' AS kind, address::bytea AS key
  FROM address_txs WHERE block_hash=$1 AND $3
+ UNION SELECT 'native_balance',address::bytea FROM withdrawals WHERE block_hash=$1 AND $3
  UNION
  SELECT 'erc20_metadata',emitter::bytea FROM logs
  WHERE block_hash=$1 AND $4 AND topic0=decode('ddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef','hex')

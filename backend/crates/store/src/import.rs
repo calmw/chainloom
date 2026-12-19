@@ -61,6 +61,7 @@ pub async fn publish(db: &mut PgConnection, b: Bundle, lease: Option<&str>) -> R
         .execute(&mut *db)
         .await?;
     ensure!(inserted.rows_affected() == 1, "conflicting block contents");
+    withdrawals(db, hash, &block).await?;
     let mut events = Vec::new();
     for (i, (t, r)) in rows.iter().zip(b.receipts).enumerate() {
         let pos = i32::try_from(i)?;
@@ -195,8 +196,19 @@ async fn enrich(
             .execute(&mut *db)
             .await?;
     }
+    let uncles = std::env::var("INDEX_UNCLES").as_deref() == Ok("true");
+    let nft = std::env::var("INDEX_NFT_URI").as_deref() == Ok("true");
+    if uncles || nft {
+        sqlx::query(include_str!("sql/supplements.sql"))
+            .bind(hash)
+            .bind(epoch)
+            .bind(uncles)
+            .bind(nft)
+            .execute(&mut *db)
+            .await?;
+    }
     if has_txs && std::env::var("INDEX_TRACES").as_deref() == Ok("true") {
-        sqlx::query("INSERT INTO jobs(kind,block_hash,object_key,epoch) VALUES('trace',$1,$1,$2) ON CONFLICT(kind,block_hash,object_key,handler_version) DO UPDATE SET state='queued',epoch=excluded.epoch,attempts=0,retry_at=now(),lease_token=NULL,lease_until=NULL WHERE jobs.state IN ('cancelled','dead')").bind(hash).bind(epoch).execute(&mut *db).await?;
+        sqlx::query("INSERT INTO jobs(kind,block_hash,object_key,epoch) VALUES('trace',$1,$1,$2) ON CONFLICT(kind,block_hash,object_key,handler_version) DO UPDATE SET state='queued',epoch=excluded.epoch,attempts=0,retry_at=now(),lease_token=NULL,lease_until=NULL WHERE jobs.state IN ('cancelled','dead') OR (jobs.state='done' AND NOT EXISTS(SELECT FROM call_traces WHERE block_hash=$1))").bind(hash).bind(epoch).execute(&mut *db).await?;
     }
     let balances = std::env::var("INDEX_NATIVE_BALANCES").as_deref() == Ok("true");
     let tokens = std::env::var("INDEX_ERC20_METADATA").as_deref() == Ok("true");
@@ -222,12 +234,16 @@ pub async fn replay(pool: &sqlx::PgPool, from: i64, to: i64) -> Result<u64> {
         let epoch: i64 = sqlx::query_scalar("SELECT epoch FROM chain_state FOR UPDATE")
             .fetch_one(&mut *tx)
             .await?;
-        let block: Option<(Vec<u8>, bool)> =
-            sqlx::query_as("SELECT hash,tx_count>0 FROM blocks WHERE canonical AND height=$1")
-                .bind(height)
-                .fetch_optional(&mut *tx)
-                .await?;
-        if let Some((hash, has_txs)) = block {
+        let block: Option<(Vec<u8>, bool, Option<Value>)> = sqlx::query_as(
+            "SELECT hash,tx_count>0,extra FROM blocks WHERE canonical AND height=$1",
+        )
+        .bind(height)
+        .fetch_optional(&mut *tx)
+        .await?;
+        if let Some((hash, has_txs, extra)) = block {
+            if let Some(header) = extra {
+                withdrawals(&mut tx, &hash, &header).await?;
+            }
             let logs: Vec<(i32, i32, Value)> = sqlx::query_as(include_str!("sql/replay.sql"))
                 .bind(&hash)
                 .fetch_all(&mut *tx)
@@ -242,4 +258,18 @@ pub async fn replay(pool: &sqlx::PgPool, from: i64, to: i64) -> Result<u64> {
         tx.commit().await?;
     }
     Ok(count)
+}
+
+async fn withdrawals(db: &mut PgConnection, hash: &[u8], block: &Value) -> Result<()> {
+    // Execution payload amounts are in Gwei. Keep fork facts keyed by block hash.
+    for w in block["withdrawals"].as_array().into_iter().flatten() {
+        let a = bytes(&w["address"])?;
+        sqlx::query("INSERT INTO addresses(address) VALUES($1) ON CONFLICT DO NOTHING")
+            .bind(&a)
+            .execute(&mut *db)
+            .await?;
+        sqlx::query("INSERT INTO withdrawals(block_hash,withdrawal_index,validator_index,address,amount_wei) VALUES($1,$2,$3,$4,$5::text::numeric*1000000000) ON CONFLICT DO NOTHING")
+        .bind(hash).bind(number(&w["index"])?).bind(number(&w["validatorIndex"])?).bind(a).bind(decimal(&w["amount"])?).execute(&mut *db).await?;
+    }
+    Ok(())
 }
