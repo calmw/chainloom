@@ -28,6 +28,11 @@ def reply(req):
     params = req.get("params", [])
     if method == "eth_chainId":
         return "0x1"
+    if method=="eth_getBlockByNumber" and params[0]=="pending":
+        return dict(transactions=[dict(hash="0x"+"77"*32, nonce="0x2", gas="0x123",value="0x3",to=address,input="0x", **{"from":address})])
+    if method=="eth_getUncleByBlockHashAndIndex":
+        return dict(hash="0x"+"55"*32,number="0x1",parentHash=block_hash(0),miner=address,timestamp="0x123",
+                    gasLimit="0x200",gasUsed="0x80",difficulty="0x1")
     if method == "debug_traceBlockByHash":
         assert params[1]["tracer"] == "callTracer"
         n=(int(params[0],16)-1)%100
@@ -40,6 +45,9 @@ def reply(req):
         if method == "eth_getBalance":
             return hex(height)
         selector = params[0]["data"]
+        if selector.startswith(("0xc87b56dd", "0x0e89341c")):
+            value = b"ipfs://document/{id}" if selector.startswith("0x0e") else b"data:application/json;base64,eyJuYW1lIjoiQ2hhaW5sb29tIn0="
+            return "0x%064x%064x"%(32,len(value))+value.hex().ljust(128,"0")
         if selector in ("0x06fdde03","0x95d89b41"):
             return "0x" + ("TOKEN" + str(height)).encode().ljust(32, b"\0").hex()
         return "0x%064x" % (18 if selector=="0x313ce567" else height)
@@ -69,7 +77,9 @@ def reply(req):
     return dict(number=hex(n), hash=h, parentHash=block_hash(n-1), miner=address,
                 gasLimit="0x10000", gasUsed="0x1" if has_tx else "0x0",
                 timestamp=hex(int(time.time())-100+n), size="0x10", stateRoot=zero, transactionsRoot=zero,
-                receiptsRoot=zero, extraData="0x", transactions=[tx] if has_tx else [])
+                receiptsRoot=zero, extraData="0x",uncles=["0x"+"55"*32] if n==2 else [],
+                withdrawals=[dict(index="0x1",validatorIndex="0x5",address=address,amount="0x7")] if n==3 else [],
+                transactions=[tx] if has_tx else [])
 
 
 def response(req):
@@ -135,7 +145,7 @@ if __name__ == "__main__":
     node = ThreadingHTTPServer(("127.0.0.1", 0), Node)
     threading.Thread(target=node.serve_forever, daemon=True).start()
     env = dict(os.environ, RPC_URL=f"http://127.0.0.1:{node.server_port}", CHAIN_ID="1",
-               GENESIS_HASH=block_hash(0), START_HEIGHT="0", INDEX_TOKEN_BALANCES="true",INDEX_TRACES="true",INDEX_NATIVE_BALANCES="true", INDEX_ERC20_METADATA="true", CHAINLOOM_BIND="127.0.0.1:39191",
+               GENESIS_HASH=block_hash(0), START_HEIGHT="0", INDEX_PENDING="true",INDEX_NFT_URI="true",INDEX_UNCLES="true",INDEX_TOKEN_BALANCES="true",INDEX_TRACES="true",INDEX_NATIVE_BALANCES="true", INDEX_ERC20_METADATA="true", CHAINLOOM_BIND="127.0.0.1:39191",
                READ_DATABASE_URL=os.getenv("READ_DATABASE_URL", os.environ["DATABASE_URL"]))
     procs = []
     try:
@@ -165,7 +175,7 @@ if __name__ == "__main__":
         assert requests[0] == 15
         fork = True
         wait("SELECT complete_through FROM chain_state WHERE epoch=1", "15")
-        wait("SELECT count(*) FROM jobs WHERE state='done'", "24")
+        wait("SELECT count(*) FROM jobs WHERE state='done'", "34")
         for table, count in [("token_transfers","12"),("internal_transactions","3")]:
             assert sql(f"SELECT count(*) FROM {table} JOIN blocks ON hash=block_hash WHERE canonical") == count
         assert sql("SELECT DISTINCT value FROM current_balances WHERE contract IS NOT NULL") == "115"
@@ -175,11 +185,14 @@ if __name__ == "__main__":
         assert sql("SELECT count(*) FROM canonical_transactions") == "3"
         assert sql("SELECT count(*) FROM logs JOIN blocks ON hash=block_hash WHERE canonical") == "9"
         assert sql("SELECT count(*) FROM missing_ranges") == "0"
+        sql("DELETE FROM withdrawals")
+        sql("DELETE FROM call_traces WHERE block_hash IN (SELECT hash FROM blocks WHERE height=2)")
         replay_env=dict(env,DATABASE_URL=env.get("INDEX_DATABASE_URL",env["DATABASE_URL"]))
         sql("DELETE FROM token_transfers WHERE block_hash IN (SELECT hash FROM blocks WHERE height=2)")
         sp.run(["target/debug/chainloom","replay","--from","2","--to","3"],env=replay_env,check=True)
         assert sql("SELECT count(*) FROM token_transfers JOIN blocks ON hash=block_hash WHERE canonical")=="12"
-        assert sql("SELECT count(*) FROM jobs WHERE state='done'")=="24"
+        wait("SELECT count(*) FROM jobs WHERE state='done'", "34")
+        assert sql("SELECT count(*) FROM call_traces JOIN blocks ON hash=block_hash WHERE canonical")=="3"
         api="http://127.0.0.1:39191/api/v1/"
         assert sql("SELECT source_height FROM token_instances WHERE token_id=0")=="15"
         assert json.load(urlopen(api+"tokens/"+address))["metadata"]["height"]==15
@@ -192,6 +205,9 @@ if __name__ == "__main__":
         assert result["logs"][2]["decoded"]["candidates"][0]["arguments"][-1]["value"]==["9","10"]
         assert len(json.load(urlopen(api+"addresses/"+address+"/balances"))["items"])==5
         assert json.load(urlopen(api+"signatures/0xa9059cbb"))["candidates"]==["transfer(address,uint256)"]
+        from explorer import check, accounts
+        check(address, tx_hash, sql)
+        accounts(sql,address)
         print("PASS: gap recovery, restart, reorg, tx re-inclusion, worker, independent API")
     finally:
         for child in procs:

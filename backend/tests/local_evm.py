@@ -91,7 +91,7 @@ try:
     selector = evm["methodIdentifiers"]["move(address,uint256)"]
     data = "0x" + selector + recipient[2:].zfill(64) + ("%064x" % 7)
     tx = send(to=address, data=data)["transactionHash"]
-    env = dict(os.environ, RPC_URL=node, GENESIS_HASH=rpc("eth_getBlockByNumber", "0x0", False)["hash"],
+    env = dict(os.environ, READ_RPC_URL=node, RPC_URL=node, GENESIS_HASH=rpc("eth_getBlockByNumber", "0x0", False)["hash"],
                CHAIN_ID=str(int(rpc("eth_chainId"), 16)), START_HEIGHT="0", VERIFIER_TOKEN=token,
                INDEX_TOKEN_BALANCES="true", INDEX_TRACES="true", INDEX_ERC20_METADATA="true")
     urls = {}
@@ -109,7 +109,11 @@ try:
     assert sql("SELECT symbol FROM tokens") == "LOC"
     check = dict(address=address, file="Sample.sol", contract="Sample", sources={"Sample.sol": source})
     assert call(urls["verifier"]+"verify", check)["match"] == "exact_runtime"
+    read = call(urls["api"]+"contracts/"+address+"/read",dict(data="0x70a08231"+recipient[2:].zfill(64)))
+    assert read["result"]==["7"]
     row = call(urls["api"]+"transactions/"+tx+"/activity")
+    v2=call(urls["api"].replace("/v1/","/v2/")+"transactions/"+tx)
+    assert v2["decoded_input"]["source"]=="verified" and v2["method"]=="move"
     assert row["decoded"]["source"] == "verified"
     assert row["decoded"]["candidates"][0]["signature"] == "move(address,uint256)"
     assert row["calls"][0]["decoded"]["candidates"][0]["signature"] == "check(address)"
@@ -117,6 +121,8 @@ try:
     assert row["transfers"][0]["amount"] == "7"
     items = call(urls["api"]+"addresses/"+recipient+"/balances")["items"]
     assert any(i["contract"] == address and i["value"] == "7" for i in items)
+    if os.getenv("TEST_CHANNELS")=="true":
+        sp.run(["node","tests/channels.mjs",urls["api"],node],check=True,timeout=25)
     print("PASS: Anvil deployment, balanceOf, internal call and verified ABI")
 finally:
     for proc in reversed(children):

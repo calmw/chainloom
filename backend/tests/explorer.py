@@ -1,0 +1,93 @@
+"""Exercise the REST and query adapters against the reorg fixture in sync.py."""
+import json
+from urllib.request import Request, urlopen
+
+
+def check(address, tx, sql):
+    api = "http://127.0.0.1:39191"
+    def get(path):
+        with urlopen(api + "/api/v2/" + path, timeout=10) as res:
+            return json.load(res)
+
+    erc721 = "0x" + "cd" * 20
+    erc1155 = "0x" + "ef" * 20
+    for group, suffixes in [
+        ("", ["stats", "stats/charts/transactions", "main-page/indexing-status", "transactions/stats",
+              "main-page/transactions", "main-page/blocks", "transactions", "transactions?filter=pending",
+              "blocks", "blocks?type=reorg", "blocks?type=uncle", "addresses", "tokens", "token-transfers",
+              "withdrawals", "withdrawals/counters", "internal-transactions", "smart-contracts", "smart-contracts/counters",
+              "search?q=TOKEN", "search/quick?q="+address, "search/check-redirect?q="+tx]),
+        ("blocks/15", ["", "/transactions", "/internal-transactions", "/withdrawals"]),
+        ("transactions/"+tx, ["", "/logs", "/internal-transactions", "/token-transfers"]),
+        ("addresses/"+address, ["", "/tabs-counters", "/counters", "/transactions", "/internal-transactions",
+                                "/token-transfers", "/blocks-validated", "/logs", "/withdrawals", "/tokens",
+                                "/token-balances","/coin-balance-history-by-day", "/nft", "/coin-balance-history"]),
+        ("tokens/"+address, ["", "/transfers", "/counters", "/holders"]),
+        ("tokens/"+erc721, ["/instances", "/instances/0", "/instances/0/transfers", "/instances/0/transfers-count", "/instances/0/holders"]),
+        ("smart-contracts/"+address, [""]),
+    ]:
+        for suffix in suffixes:
+            try:
+                assert get(group+suffix) is not None
+            except Exception as e:
+                raise AssertionError(group+suffix) from e
+    assert get("transactions/"+tx+"/raw-trace")[0]["calls"][0]["value"]=="0x2"
+    assert get("transactions/"+tx+"/logs")["items"][0]["decoded"]["parameters"][2]["value"]=="0"
+    sql("INSERT INTO native_market_history VALUES(current_date,12.5,100,'fixture')")
+    assert float(get("stats/charts/market")["chart_data"][0]["closing_price"])==12.5
+    sql("""INSERT INTO logs SELECT block_hash,tx_index,9,emitter,
+      decode('49628fd1471006c1482da88028e9ce4dbb080b815c9b0344d39e5a8e6ec1419f','hex'),
+      decode(repeat('aa',32),'hex'),topic2,topic1,
+      decode(repeat('00',32)||repeat('00',31)||'01'||repeat('00',31)||'07'||repeat('00',31)||'03','hex')
+      FROM logs JOIN blocks ON hash=block_hash WHERE canonical AND height=15 AND log_index=0""")
+    route="proxy/account-abstraction/operations"
+    assert get(route)["items"]==[]
+    sql("INSERT INTO entry_points SELECT DISTINCT emitter,'v0.7' FROM logs WHERE log_index=9")
+    op=get(route+"?sender="+address+"&transaction_hash="+tx)["items"][0]
+    assert op["fee"]=="7" and op["status"] and get(route+"/"+op["hash"])["gas_used"]=="3"
+    assert get("blocks?type=uncle")["items"][0]["height"]==1
+    assert get("withdrawals")["items"][0]["amount"]=="7000000000"
+    assert get("transactions?filter=pending")["items"][0]["value"]=="3"
+    assert get("tokens/"+erc721+"/instances/0")["metadata"]["name"]=="Chainloom"
+    assert get("tokens/"+erc1155+"/instances/7")["token_uri"].endswith("%064x"%7)
+    assert get("blocks?limit=2")["next_page_params"]["offset"] == 2
+    assert get("blocks?limit=2&offset=2")["items"][0]["height"] == 13
+    assert get("transactions/"+tx)["block_number"] == 15
+    assert get("tokens/"+erc1155+"/instances/7/holders")["items"][0]["value"] == "115"
+    assert get("tokens/"+erc721+"/instances/0")["owner"]["hash"] == address
+    assert get("search/quick?q=15")[0]["block_number"] == 15
+    with urlopen(api+"/api/v2/addresses/"+address+"/transactions/csv") as res:
+        assert res.headers.get_content_type() == "text/csv" and tx in res.read().decode()
+    query = json.dumps({"query": "{block(number:15){number} transaction(hash:\""+tx+"\"){blockNumber}}"}).encode()
+    with urlopen(Request(api+"/api/v1/graphql",query,{"Content-Type":"application/json"})) as res:
+        assert json.load(res)["data"]["transaction"]["blockNumber"] == 15
+    assert json.load(urlopen(api+"/api?module=account&action=balance&address="+address))["result"] == "115"
+    print("PASS: explorer queries, pagination, CSV, GraphQL and account compatibility")
+
+
+def accounts(sql,address):
+    from urllib.error import HTTPError
+    first=sql("SELECT cl_private.issue_account('test-a')")
+    second=sql("SELECT cl_private.issue_account('test-b')")
+    def request(key, path, method="GET", body=None):
+        data=json.dumps(body).encode() if body else None
+        headers={"Authorization":"Bearer "+key,"Content-Type":"application/json"}
+        req=Request("http://127.0.0.1:39191/api/account/v2/user/"+path,data,headers,method=method)
+        with urlopen(req,timeout=5) as res:
+            return json.load(res)
+    assert request(first,"info")["name"]=="test-a"
+    for path in ["watchlist","tags/address"]:
+        entry=request(first,path,"POST",dict(name="owner",address_hash=address))
+        assert request(first,path)["items"][0]["address_hash"]==address
+        assert not request(second,path)["items"]
+        assert not request(second,path+"/"+str(entry["id"]),"DELETE")["deleted"]
+    key=request(first,"api_keys","POST",dict(name="reader"))
+    assert request(key["api_key"],"watchlist")["items"][0]["name"]=="owner"
+    assert request(first,"api_keys","GET")[0]["api_key"]!=key["api_key"]
+    assert request(first,"api_keys/"+str(key["id"]),"DELETE")["deleted"]
+    try:
+        request(key["api_key"],"watchlist")
+        raise AssertionError("revoked key accepted")
+    except HTTPError as e:
+        assert e.code==401
+    print("PASS: private watchlist, tag isolation and key revocation")
