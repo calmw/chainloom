@@ -1,0 +1,16 @@
+{
+  "name": "envs-validator",
+  "type": "module",
+  "version": "1.0.0",
+  "main": "dist/index.js",
+  "scripts": {
+    "build": "vite build --logLevel error",
+    "build:json-configs": "vite build --mode json-configs --logLevel error",
+    "validate": "node ./dist/index.js",
+    "validate:json-configs": "node ./dist/json-configs-cli.js"
+  },
+  "devDependencies": {
+    "vite": "8.4.1",
+    "valibot": "1.6.0"
+  }
+}

@@ -1,0 +1,67 @@
+name: Publish toolkit package to NPM
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Package version
+        type: string
+        required: true
+  workflow_call:
+    inputs:
+      version:
+        description: Package version
+        type: string
+        required: true
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    name: Publish package to NPM registry
+    permissions:
+      id-token: write
+      contents: read
+
+    steps:
+      - name: Checkout repo
+        uses: actions/checkout@v4
+
+      - name: Install pnpm
+        uses: pnpm/action-setup@v6
+        with:
+          version: 12.4.2
+
+      # Also it will setup .npmrc file to publish to npm
+      - name: Setup node
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24.21.0'
+          registry-url: 'https://registry.npmjs.org'
+          cache: 'pnpm'
+
+      - name: Update package version
+        run: |
+          cd ./src/toolkit/package
+          npm version ${{ inputs.version }}
+
+      - name: Install dependencies and build the package
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm --filter @blockscout/ui-toolkit build
+
+      - name: Check the imports of the built declarations resolve
+        run: pnpm lint:toolkit-declarations
+
+      - name: Publish to NPM registry
+        run: |
+          cd ./src/toolkit/package
+          # Determine npm tag based on version
+          if [[ "${{ inputs.version }}" =~ ^v?[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            # Stable release (e.g., 1.7.2 or v1.7.2)
+            npm publish --access public --tag latest
+          else
+            # Pre-release (e.g., 1.7.2-alpha.1 or v1.7.2-alpha.1)
+            npm publish --access public --tag beta
+          fi
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}

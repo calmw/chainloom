@@ -1,0 +1,219 @@
+// SPDX-License-Identifier: LicenseRef-Blockscout
+
+import { Box, chakra } from '@chakra-ui/react';
+import type { FormEvent } from 'react';
+import React from 'react';
+
+import type { SearchResultItem } from 'src/slices/search/types/client';
+
+import AppErrorBoundary from 'src/shell/errors/AppErrorBoundary';
+import HeaderAlert from 'src/shell/header/HeaderAlert';
+import HeaderDesktop from 'src/shell/header/HeaderDesktop';
+import HeaderMobile from 'src/shell/header/HeaderMobile';
+import * as Layout from 'src/shell/layout/components';
+import ActionBar, { ACTION_BAR_HEIGHT_DESKTOP } from 'src/shell/page/action-bar/ActionBar';
+import PageTitle from 'src/shell/page/title/PageTitle';
+import { useSettingsContext } from 'src/shell/top-bar/settings/context';
+
+import SearchBarSuggestBlockCountdown from 'src/slices/search/components/search-bar/SearchBarSuggest/SearchBarSuggestBlockCountdown';
+import useSearchQuery from 'src/slices/search/hooks/useSearchQuery';
+import type { SearchResultAppItem } from 'src/slices/search/utils/search-categories';
+import { buildFutureBlockItem, getRedirectRoute, isDisplayableResultItem } from 'src/slices/search/utils/search-results';
+
+import useMarketplaceApps from 'src/features/marketplace/hooks/useMarketplaceApps';
+
+import ApiFetchAlert from 'src/shared/alerts/ApiFetchAlert';
+import Pagination from 'src/shared/pagination/Pagination';
+import getQueryParamString from 'src/shared/router/get-query-param-string';
+import removeQueryParam from 'src/shared/router/remove-query-param';
+import { useRouter } from 'src/shared/router/useRouter';
+
+import { Skeleton } from 'src/toolkit/chakra/skeleton';
+import { TableContainerScrollable } from 'src/toolkit/chakra/table';
+import { ContentLoader } from 'src/toolkit/components/loaders/ContentLoader';
+import * as regexp from 'src/toolkit/utils/regexp';
+
+import SearchResultsInput from './SearchResultsInput';
+import SearchResultsTable from './SearchResultsTable';
+
+const EMPTY_ITEMS: Array<SearchResultItem> = [];
+
+const SearchResultsPageContent = () => {
+  const router = useRouter();
+  const withRedirectCheck = getQueryParamString(router.query.redirect) === 'true';
+  const {
+    query,
+    redirectCheckQuery,
+    searchTerm,
+    appliedSearchTerm,
+    handleSearchTermChange,
+  } = useSearchQuery(withRedirectCheck);
+  const { data, isError, isInitialLoading, pagination } = query;
+  const [ showContent, setShowContent ] = React.useState(!withRedirectCheck);
+
+  const marketplaceApps = useMarketplaceApps(appliedSearchTerm);
+  const settingsContext = useSettingsContext();
+
+  const handleNavigateToResults = React.useCallback((searchTerm: string) => {
+    handleSearchTermChange(searchTerm);
+  }, [ handleSearchTermChange ]);
+
+  React.useEffect(() => {
+    if (showContent) {
+      return;
+    }
+
+    if (!appliedSearchTerm) {
+      setShowContent(true);
+      return;
+    }
+
+    const redirectRoute = getRedirectRoute(redirectCheckQuery.data);
+    if (redirectRoute) {
+      router.replace(redirectRoute);
+      return;
+    }
+
+    if (!redirectCheckQuery.isPending) {
+      setShowContent(true);
+      removeQueryParam(router, 'redirect');
+    }
+  }, [ redirectCheckQuery, router, appliedSearchTerm, showContent ]);
+
+  const handleSubmit = React.useCallback((event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+  }, [ ]);
+
+  const isLoading = marketplaceApps.isPlaceholderData || isInitialLoading;
+
+  const displayedItems: Array<SearchResultItem | SearchResultAppItem> = React.useMemo(() => {
+    const apiData = (data?.items ?? EMPTY_ITEMS).filter(isDisplayableResultItem);
+
+    const futureBlockItem = buildFutureBlockItem({
+      searchTerm: appliedSearchTerm,
+      items: apiData,
+      isFirstPage: pagination.page === 1,
+      isLastPage: !data?.next_page_params,
+      isLoading: isInitialLoading,
+    });
+
+    return [
+      ...(pagination.page === 1 && !isLoading ? marketplaceApps.displayedApps.map((item) => ({ type: 'app' as const, app: item })) : []),
+      futureBlockItem,
+      ...apiData,
+    ].filter(Boolean);
+  }, [
+    data?.items,
+    data?.next_page_params,
+    isInitialLoading,
+    pagination.page,
+    appliedSearchTerm,
+    marketplaceApps.displayedApps,
+    isLoading,
+  ]);
+
+  const content = (() => {
+    if (isError) {
+      return <ApiFetchAlert/>;
+    }
+
+    if (!displayedItems.length) {
+      return null;
+    }
+
+    return (
+      <TableContainerScrollable>
+        <SearchResultsTable
+          items={ displayedItems }
+          searchTerm={ appliedSearchTerm }
+          isLoading={ isLoading }
+          addressFormat={ settingsContext?.addressFormat }
+          top={ pagination.isVisible ? ACTION_BAR_HEIGHT_DESKTOP : 0 }
+          resetKey={ `${ query.queryHash }:${ appliedSearchTerm }` }
+        />
+      </TableContainerScrollable>
+    );
+  })();
+
+  const bar = (() => {
+    if (isError) {
+      return null;
+    }
+
+    const resultsCount = pagination.page === 1 && !data?.next_page_params ? displayedItems.length : '50+';
+
+    const text = (() => {
+      if (isLoading && pagination.page === 1) {
+        return <Skeleton loading h={ 6 } w="280px" borderRadius="full" mb={ pagination.isVisible ? 0 : 6 }/>;
+      }
+
+      return (
+        <>
+          <Box mb={ pagination.isVisible ? 0 : 6 } lineHeight="32px">
+            <span>Found </span>
+            <chakra.span fontWeight={ 700 }>
+              { resultsCount }
+            </chakra.span>
+            <span> matching result{ (((displayedItems.length || 0) + marketplaceApps.displayedApps.length) > 1) || pagination.page > 1 ? 's' : '' } for </span>
+            "<chakra.span fontWeight={ 700 }>{ appliedSearchTerm }</chakra.span>"
+          </Box>
+          { resultsCount === 0 && regexp.BLOCK_HEIGHT.test(appliedSearchTerm) &&
+            <SearchBarSuggestBlockCountdown blockHeight={ appliedSearchTerm } mt={ -4 }/> }
+        </>
+      );
+    })();
+
+    if (!pagination.isVisible) {
+      return text;
+    }
+
+    return (
+      <>
+        <Box hideFrom="lg">{ text }</Box>
+        <ActionBar mt={{ base: 0, lg: -6 }} alignItems="center">
+          <Box hideBelow="lg">{ text }</Box>
+          <Pagination { ...pagination }/>
+        </ActionBar>
+      </>
+    );
+  })();
+
+  const renderSearchBar = React.useCallback(() => {
+    return (
+      <SearchResultsInput
+        searchTerm={ searchTerm }
+        handleSubmit={ handleSubmit }
+        handleSearchTermChange={ handleSearchTermChange }
+      />
+    );
+  }, [ handleSearchTermChange, handleSubmit, searchTerm ]);
+
+  const pageContent = !showContent ? <ContentLoader/> : (
+    <>
+      <PageTitle title="Search results"/>
+      { bar }
+      { content }
+    </>
+  );
+
+  return (
+    <>
+      <HeaderMobile onGoToSearchResults={ handleNavigateToResults }/>
+      <Layout.MainArea>
+        <Layout.SideBar/>
+        <Layout.MainColumn>
+          <HeaderAlert/>
+          <HeaderDesktop renderSearchBar={ renderSearchBar }/>
+          <AppErrorBoundary>
+            <Layout.Content flexGrow={ 0 }>
+              { pageContent }
+            </Layout.Content>
+          </AppErrorBoundary>
+        </Layout.MainColumn>
+      </Layout.MainArea>
+      <Layout.Footer/>
+    </>
+  );
+};
+
+export default React.memo(SearchResultsPageContent);

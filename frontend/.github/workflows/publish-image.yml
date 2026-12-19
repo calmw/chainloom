@@ -1,0 +1,222 @@
+name: Publish Docker image
+
+on:
+    workflow_dispatch:
+        inputs:
+            tags:
+                description: Image tags (e.g. "type=raw,value=foo")
+                required: false
+                type: string
+            build_args:
+                description: Build-time variables
+                required: false
+                type: string
+            platforms:
+                description: Image platforms (you can specify multiple platforms separated by comma)
+                required: false
+                type: string
+                default: linux/amd64,linux/arm64/v8
+            private:
+                description: Make image private (true) or public (false)
+                required: false
+                type: boolean
+                default: true
+            source_maps:
+                description: Build with browser source maps and save them as the "source-maps" artifact; the image ships none of them
+                required: false
+                type: boolean
+                default: false
+    workflow_call:
+        inputs:
+            tags:
+                description: Image tags (e.g. "type=raw,value=foo")
+                required: false
+                type: string
+            build_args:
+                description: Build-time variables
+                required: false
+                type: string
+            platforms:
+                description: Image platforms (you can specify multiple platforms separated by comma)
+                required: false
+                type: string
+                default: linux/amd64,linux/arm64/v8
+            private:
+                description: Make image private (true) or public (false)
+                required: false
+                type: boolean
+                default: true
+            source_maps:
+                description: Build with browser source maps and save them as the "source-maps" artifact; the image ships none of them
+                required: false
+                type: boolean
+                default: false
+
+permissions:
+    contents: read
+    packages: write
+
+jobs:
+    run:
+        name: Run
+        runs-on: build
+        steps:
+            -   name: Check out the repo
+                uses: actions/checkout@v4
+
+            -   name: Set image name based on private flag
+                id: image-name
+                run: |
+                    if [ "${{ inputs.private }}" = "true" ]; then
+                        echo "image-name=ghcr.io/blockscout/frontend-private" >> $GITHUB_OUTPUT
+                    else
+                        echo "image-name=ghcr.io/blockscout/frontend" >> $GITHUB_OUTPUT
+                    fi
+
+            # Will automatically make nice tags, see the table here https://github.com/docker/metadata-action#basic
+            -   name: Docker meta
+                id: meta
+                uses: docker/metadata-action@v5
+                with:
+                    images: ${{ steps.image-name.outputs.image-name }}
+                    flavor: |
+                        latest=false
+                    tags: |
+                        type=ref,event=tag
+                        ${{ inputs.tags }}
+
+            -   name: Add SHORT_SHA env property with commit short sha
+                run: echo "SHORT_SHA=`echo ${GITHUB_SHA} | cut -c1-8`" >> $GITHUB_ENV
+
+            -   name: Debug
+                env:
+                    REF_TYPE: ${{ github.ref_type }}
+                    REF_NAME: ${{ github.ref_name }}
+                    IMAGE_NAME: ${{ steps.image-name.outputs.image-name }}
+                    IS_PRIVATE: ${{ inputs.private }}
+                run: |
+                    echo "ref_type: $REF_TYPE"
+                    echo "ref_name: $REF_NAME"
+                    echo "image_name: $IMAGE_NAME"
+                    echo "is_private: $IS_PRIVATE"
+
+            -   name: Setup repo
+                uses: blockscout/actions/.github/actions/setup-multiarch-buildx@no-metadata
+                id: setup
+                with:
+                    docker-image: ${{ steps.image-name.outputs.image-name }}
+                    docker-username: ${{ github.actor }}
+                    docker-password: ${{ secrets.GITHUB_TOKEN }}
+                    docker-remote-multi-platform: true
+                    docker-arm-host: ${{ secrets.ARM_RUNNER_HOSTNAME }}
+                    docker-arm-host-key: ${{ secrets.ARM_RUNNER_KEY }}
+
+            # The registry cache exporter REPLACES the manifest at its tag rather than
+            # merging into it, so a single shared tag would let any of the amd64-only
+            # callers wipe the arm64 records written by a release build (only releases
+            # build arm64). Scope the tag by platform set. Sorted + whitespace-stripped
+            # so the tag does not depend on how the input happens to be spelled.
+            # Fails hard rather than falling back to a fixed tag: a shared fallback would
+            # silently reintroduce the very clobbering this step prevents, and
+            # `ignore-error=true` on the exporter would hide the symptom.
+            -   name: Compute build cache tag
+                id: cache-tag
+                env:
+                    PLATFORMS: ${{ inputs.platforms }}
+                run: |
+                    set -euo pipefail
+                    slug=$(printf '%s' "$PLATFORMS" | tr -d '[:space:]' | tr ',' '\n' | awk 'NF' | LC_ALL=C sort | tr '/' '-' | paste -sd '_' -)
+                    [ -n "$slug" ] || { echo "platforms input resolved to no platforms" >&2; exit 1; }
+                    echo "tag=buildcache-$slug" >> "$GITHUB_OUTPUT"
+
+            # The image build and the source maps export get their args from this one place. With different
+            # args the export would build the app again, and its chunks would not be the ones in the image.
+            -   name: Compose build args
+                id: build-args
+                env:
+                    GIT_TAG: ${{ github.ref_type == 'tag' && github.ref_name || '' }}
+                    SOURCE_MAPS_ENABLED: ${{ inputs.source_maps && 'true' || '' }}
+                    EXTRA_BUILD_ARGS: ${{ inputs.build_args }}
+                run: |
+                    {
+                        echo 'value<<BUILD_ARGS_EOF'
+                        echo "GIT_COMMIT_SHA=$SHORT_SHA"
+                        echo "GIT_TAG=$GIT_TAG"
+                        echo "NEXT_SOURCE_MAPS_ENABLED=$SOURCE_MAPS_ENABLED"
+                        echo "$EXTRA_BUILD_ARGS"
+                        echo 'BUILD_ARGS_EOF'
+                    } >> "$GITHUB_OUTPUT"
+
+            -   name: Build and push
+                uses: docker/build-push-action@v5
+                with:
+                    context: .
+                    file: ./Dockerfile
+                    push: true
+                    # Also read the amd64-only cache, kept warm by the four amd64
+                    # callers, so a multi-arch release gets its amd64 half for free.
+                    # Redundant (same ref twice) for those amd64-only callers.
+                    cache-from: |
+                        type=registry,ref=${{ steps.image-name.outputs.image-name }}:${{ steps.cache-tag.outputs.tag }}
+                        type=registry,ref=${{ steps.image-name.outputs.image-name }}:buildcache-linux-amd64
+                    cache-to: type=registry,ref=${{ steps.image-name.outputs.image-name }}:${{ steps.cache-tag.outputs.tag }},mode=max,image-manifest=true,oci-mediatypes=true,ignore-error=true
+                    tags: ${{ steps.meta.outputs.tags }}
+                    platforms: ${{ inputs.platforms }}
+                    labels: ${{ steps.meta.outputs.labels }}
+                    build-args: ${{ steps.build-args.outputs.value }}
+
+            # Builds nothing new: the `source-maps` stage only copies out of the builder stage, which the
+            # step above has just built with the same args.
+            -   name: Export source maps
+                if: ${{ inputs.source_maps }}
+                uses: docker/build-push-action@v5
+                with:
+                    context: .
+                    file: ./Dockerfile
+                    target: source-maps
+                    outputs: type=local,dest=./source-maps-export
+                    # The local exporter writes an attestation as a provenance.json beside the exported files.
+                    provenance: false
+                    cache-from: |
+                        type=registry,ref=${{ steps.image-name.outputs.image-name }}:${{ steps.cache-tag.outputs.tag }}
+                        type=registry,ref=${{ steps.image-name.outputs.image-name }}:buildcache-linux-amd64
+                    platforms: ${{ inputs.platforms }}
+                    build-args: ${{ steps.build-args.outputs.value }}
+
+            # A multi-platform export has one directory per platform, a single-platform one has none.
+            # Each platform is a build of its own, so its chunks can differ. The platforms are merged into
+            # one set: a chunk they share is kept once, and a chunk only one of them has is kept too. Two
+            # chunks of one name are expected to be the same file, and a pair that is not is reported.
+            -   name: Merge source maps
+                if: ${{ inputs.source_maps }}
+                run: |
+                    set -euo pipefail
+                    if [ -d source-maps-export/chunks ]; then
+                        mv source-maps-export source-maps
+                        exit 0
+                    fi
+                    mkdir source-maps
+                    while IFS= read -r platform_dir; do
+                        added=0
+                        while IFS= read -r file; do
+                            target="source-maps/${file#"$platform_dir"/}"
+                            if [ -e "$target" ]; then
+                                cmp -s "$file" "$target" || echo "::warning::${file} differs from the file of the same name on an earlier platform, whose copy is kept, so frames of this platform's chunk will map wrongly."
+                                continue
+                            fi
+                            mkdir -p "$(dirname "$target")"
+                            cp "$file" "$target"
+                            added=$((added + 1))
+                        done < <(find "$platform_dir" -type f)
+                        echo "${platform_dir}: ${added} files added"
+                    done < <(find source-maps-export -mindepth 1 -maxdepth 1 -type d | LC_ALL=C sort)
+                    [ -d source-maps/chunks ] || { echo "the export has no source maps" >&2; exit 1; }
+
+            -   name: Save source maps
+                if: ${{ inputs.source_maps }}
+                uses: actions/upload-artifact@v5
+                with:
+                    name: source-maps
+                    path: source-maps
+                    if-no-files-found: error
+                    retention-days: 7
