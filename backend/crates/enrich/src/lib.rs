@@ -18,6 +18,7 @@ use sqlx::PgPool;
 use std::time::Duration;
 use tokio_util::sync::CancellationToken;
 
+mod external;
 mod trace;
 type Lease = (i64, Vec<u8>, Vec<u8>, String, i64, String);
 pub async fn run(
@@ -30,6 +31,8 @@ pub async fn run(
         tokio::time::timeout(Duration::from_secs(15), node.identity()).await?? == expected,
         "wrong RPC chain"
     );
+    let sources = external::Sources::new()?;
+    let mut next_quote = tokio::time::Instant::now();
     loop {
         if stop.is_cancelled() {
             return Ok(());
@@ -42,6 +45,12 @@ pub async fn run(
         .fetch_optional(&pool)
         .await?;
         ensure!(valid != Some(false), "wrong database chain");
+        if valid == Some(true) && tokio::time::Instant::now() >= next_quote {
+            if sources.quote(&pool).await.is_err() {
+                tracing::warn!("market refresh failed");
+            }
+            next_quote = tokio::time::Instant::now() + Duration::from_secs(300);
+        }
         let job: Option<Lease> = sqlx::query_as(include_str!("sql/claim.sql"))
             .fetch_optional(&pool)
             .await?;
@@ -51,7 +60,7 @@ pub async fn run(
         ensure!(hash.len() == 32, "invalid contract job");
         let result = tokio::time::timeout(
             Duration::from_secs(25),
-            fetch(&node, &kind, &key, &pool, B256::from_slice(&hash)),
+            fetch(&sources, &node, &kind, &key, &pool, B256::from_slice(&hash)),
         )
         .await;
         let mut tx = pool.begin().await?;
@@ -86,7 +95,12 @@ pub async fn run(
 
 enum Snapshot {
     Uncle(i64, serde_json::Value),
-    Document(String, String, Option<serde_json::Value>),
+    Document(
+        String,
+        String,
+        Option<serde_json::Value>,
+        Option<external::Image>,
+    ),
     Trace(serde_json::Value, Vec<serde_json::Value>),
     TokenBalance(Option<chainloom_chain::U256>, chainloom_chain::U256),
     Code(Vec<u8>),
@@ -94,6 +108,7 @@ enum Snapshot {
     Token(chainloom_rpc::TokenMetadata),
 }
 async fn fetch(
+    sources: &external::Sources,
     node: &AlloyProvider,
     kind: &str,
     key: &[u8],
@@ -124,12 +139,13 @@ async fn fetch(
             )
             .await?;
         // Do not fetch arbitrary URLs supplied by contracts.
-        let doc = uri
+        let mut doc = uri
             .strip_prefix("data:application/json;base64,")
             .and_then(|s| base64::engine::general_purpose::STANDARD.decode(s).ok())
             .and_then(|v| serde_json::from_slice::<serde_json::Value>(&v).ok())
             .filter(|v| v.is_object() && !v.to_string().contains(r"\u0000"));
-        return Ok(Snapshot::Document(id.to_owned(), uri, doc));
+        let image = sources.document(&uri, &mut doc).await.unwrap_or(None);
+        return Ok(Snapshot::Document(id.to_owned(), uri, doc, image));
     }
     if kind == "trace" {
         let hashes = sqlx::query_scalar(
@@ -180,8 +196,11 @@ async fn save(
             sqlx::query("INSERT INTO uncle_headers VALUES($1,$2,$3,$4,jsonb_set($5,'{timestamp}',to_jsonb(to_timestamp(($5->>'timestamp')::bigint)))) ON CONFLICT DO NOTHING")
     .bind(hash).bind(i32::from_be_bytes(key[..4].try_into()?)).bind(&key[4..]).bind(height).bind(item).execute(db).await?;
         }
-        Snapshot::Document(id, uri, doc) => {
-            sqlx::query("INSERT INTO nft_documents VALUES($1,$2::text::numeric,$3,$4,$5) ON CONFLICT DO NOTHING").bind(&key[..20]).bind(id).bind(hash).bind(uri).bind(doc).execute(db).await?;
+        Snapshot::Document(id, uri, doc, image) => {
+            sqlx::query("INSERT INTO nft_documents VALUES($1,$2::text::numeric,$3,$4,$5) ON CONFLICT DO NOTHING").bind(&key[..20]).bind(&id).bind(hash).bind(uri).bind(doc).execute(&mut *db).await?;
+            if let Some((mime, bytes)) = image {
+                sqlx::query("INSERT INTO nft_images VALUES($1,$2::text::numeric,$3,$4,$5) ON CONFLICT DO NOTHING").bind(&key[..20]).bind(id).bind(hash).bind(mime).bind(bytes).execute(db).await?;
+            }
         }
         Snapshot::Trace(rows, raw) => {
             sqlx::query("INSERT INTO call_traces SELECT $1,(n-1)::int,entry->'result' FROM jsonb_array_elements($2) WITH ORDINALITY AS x(entry,n) ON CONFLICT DO NOTHING")

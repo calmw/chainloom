@@ -33,7 +33,6 @@ def check(address, tx, sql):
                 raise AssertionError(group+suffix) from e
     assert get("transactions/"+tx+"/raw-trace")[0]["calls"][0]["value"]=="0x2"
     assert get("transactions/"+tx+"/logs")["items"][0]["decoded"]["parameters"][2]["value"]=="0"
-    sql("INSERT INTO native_market_history VALUES(current_date,12.5,100,'fixture')")
     assert float(get("stats/charts/market")["chart_data"][0]["closing_price"])==12.5
     sql("""INSERT INTO logs SELECT block_hash,tx_index,9,emitter,
       decode('49628fd1471006c1482da88028e9ce4dbb080b815c9b0344d39e5a8e6ec1419f','hex'),

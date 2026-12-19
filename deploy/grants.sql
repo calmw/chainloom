@@ -35,3 +35,6 @@ GRANT INSERT ON call_traces TO chainloom_worker;
 GRANT SELECT(block_hash) ON call_traces TO chainloom_indexer;
 GRANT SELECT ON canonical_days,explorer_counts TO chainloom_api,chainloom_stats;
 GRANT SELECT(observed_at) ON pending_payload TO chainloom_api;
+GRANT EXECUTE ON FUNCTION record_quote(bigint,float8,float8) TO chainloom_worker;
+GRANT INSERT ON nft_images TO chainloom_worker;
+GRANT SELECT ON nft_images,current_nft_documents TO chainloom_api;

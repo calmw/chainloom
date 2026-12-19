@@ -92,6 +92,17 @@ def response(req):
 
 
 class Node(BaseHTTPRequestHandler):
+    def do_GET(self):
+        body = json.dumps(dict(price=12.5,market_cap=100,timestamp=int(time.time()))).encode()
+        if self.path.startswith("/ipfs/document/"):
+            body = b'{"name":"downloaded","image":"ipfs://picture"}'
+        elif self.path == "/ipfs/picture":
+            body = b"\xff\xd8\xfffixture"
+        self.send_response(200)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
     def do_POST(self):
         req = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         if isinstance(req,list) and req[0]["params"][0] == "0x%064x" % 503:
@@ -147,6 +158,7 @@ if __name__ == "__main__":
     env = dict(os.environ, RPC_URL=f"http://127.0.0.1:{node.server_port}", CHAIN_ID="1",
                GENESIS_HASH=block_hash(0), START_HEIGHT="0", INDEX_PENDING="true",INDEX_NFT_URI="true",INDEX_UNCLES="true",INDEX_TOKEN_BALANCES="true",INDEX_TRACES="true",INDEX_NATIVE_BALANCES="true", INDEX_ERC20_METADATA="true", CHAINLOOM_BIND="127.0.0.1:39191",
                READ_DATABASE_URL=os.getenv("READ_DATABASE_URL", os.environ["DATABASE_URL"]))
+    env.update(IPFS_GATEWAY=env["RPC_URL"], MARKET_URL=env["RPC_URL"]+"/quote")
     procs = []
     try:
         launch("api")
@@ -205,6 +217,9 @@ if __name__ == "__main__":
         assert result["logs"][2]["decoded"]["candidates"][0]["arguments"][-1]["value"]==["9","10"]
         assert len(json.load(urlopen(api+"addresses/"+address+"/balances"))["items"])==5
         assert json.load(urlopen(api+"signatures/0xa9059cbb"))["candidates"]==["transfer(address,uint256)"]
+        wait("SELECT count(*) FROM native_market_history WHERE source='worker'", "1")
+        path = sql("SELECT item->>'image_url' FROM explorer_instances WHERE item->'metadata'->>'name'='downloaded' LIMIT 1")
+        assert path.startswith('/api/v2/') and urlopen("http://127.0.0.1:39191"+path).read()==b"\xff\xd8\xfffixture",path
         from explorer import check, accounts
         check(address, tx_hash, sql)
         accounts(sql,address)

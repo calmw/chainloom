@@ -47,6 +47,20 @@ pub async fn handler(
     Query(params): Query<Params>,
 ) -> Result<Response, StatusCode> {
     let q = q.ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
+    if let ["tokens", a, "instances", id, "image"] = path.split('/').collect::<Vec<_>>().as_slice()
+    {
+        let id = id.parse::<U256>().map_err(|_| INVALID)?;
+        let (mime,content):(String,Vec<u8>)=sqlx::query_as("SELECT mime,content FROM nft_images i JOIN blocks b ON b.hash=i.block_hash AND canonical WHERE i.contract=$1 AND i.token_id=$2::text::numeric AND i.block_hash=(SELECT block_hash FROM current_nft_documents WHERE contract=$1 AND token_id=$2::text::numeric)").bind(bytes(a,20)?).bind(id.to_string()).fetch_optional(q.0.pool()).await.map_err(db)?.ok_or(MISS)?;
+        return Ok((
+            [
+                ("content-type", mime.as_str()),
+                ("x-content-type-options", "nosniff"),
+                ("content-security-policy", "default-src 'none'; sandbox"),
+            ],
+            content,
+        )
+            .into_response());
+    }
     let csv = path.ends_with("/csv");
     if csv
         && !matches!(
