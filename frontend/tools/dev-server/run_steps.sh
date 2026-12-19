@@ -133,7 +133,7 @@ prepare_assets() {
 run_with_envs() {
   dotenv \
     -v NEXT_PUBLIC_GIT_COMMIT_SHA=$(git rev-parse --short HEAD) \
-    -v NEXT_PUBLIC_GIT_TAG=$(git describe --tags --abbrev=0) \
+    -v NEXT_PUBLIC_GIT_TAG=$(git describe --tags --abbrev=0 2>/dev/null || echo local) \
     -v NEXT_PUBLIC_ICON_SPRITE_HASH="${NEXT_PUBLIC_ICON_SPRITE_HASH}" \
     "${port_args[@]}" \
     "${env_args[@]}" \
