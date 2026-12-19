@@ -19,6 +19,7 @@ pub fn start(pool: Option<PgPool>) -> Bus {
     if let Some(pool) = pool {
         tokio::spawn(async move {
             let mut last = None;
+            let mut cursor = None;
             let mut pending = std::collections::HashSet::<String>::new();
             let mut status = Value::Null;
             let mut interval = tokio::time::interval(Duration::from_secs(2));
@@ -27,12 +28,50 @@ pub fn start(pool: Option<PgPool>) -> Bus {
                 interval.tick().await;
                 if tx.receiver_count() == 0 {
                     last = None;
+                    cursor = None;
                     status = Value::Null;
                     continue;
                 }
                 let emit = |topic: &str, name: &str, payload: Value| {
                     let _ = tx.send(Arc::new((topic.to_string(), name.to_string(), payload)));
                 };
+                if let Some(after) = cursor {
+                    type Update = (i64, String, i64, bool, String, Option<String>, bool);
+                    if let Ok(rows) =
+                        sqlx::query_as::<_, Update>(include_str!("sql/balance_events.sql"))
+                            .bind(after)
+                            .fetch_all(&pool)
+                            .await
+                    {
+                        for (id, topic, height, native, value, rate, current) in rows {
+                            cursor = Some(id);
+                            if !current {
+                                continue;
+                            }
+                            if native {
+                                emit(
+                                    &topic,
+                                    "balance",
+                                    json!({"balance":value,"block_number":height,"exchange_rate":rate}),
+                                );
+                                emit(
+                                    &topic,
+                                    "current_coin_balance",
+                                    json!({"coin_balance":value,"block_number":height,"exchange_rate":rate}),
+                                );
+                            } else {
+                                emit(&topic, "token_balance", json!({"block_number":height}));
+                            }
+                        }
+                    }
+                } else {
+                    cursor = sqlx::query_scalar::<_, i64>(
+                        "SELECT coalesce(max(id),0) FROM balance_snapshots",
+                    )
+                    .fetch_one(&pool)
+                    .await
+                    .ok();
+                }
                 if let Ok(s) = v2::status(&pool).await
                     && s != status
                 {

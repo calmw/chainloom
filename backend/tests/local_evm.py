@@ -93,7 +93,7 @@ try:
     tx = send(to=address, data=data)["transactionHash"]
     env = dict(os.environ, READ_RPC_URL=node, RPC_URL=node, GENESIS_HASH=rpc("eth_getBlockByNumber", "0x0", False)["hash"],
                CHAIN_ID=str(int(rpc("eth_chainId"), 16)), START_HEIGHT="0", VERIFIER_TOKEN=token,
-               INDEX_TOKEN_BALANCES="true", INDEX_TRACES="true", INDEX_ERC20_METADATA="true")
+               INDEX_NATIVE_BALANCES="true", INDEX_TOKEN_BALANCES="true", INDEX_TRACES="true", INDEX_ERC20_METADATA="true")
     urls = {}
     for mode in ["api", "indexer", "worker", "verifier"]:
         bind = f"127.0.0.1:{port()}"
@@ -122,7 +122,7 @@ try:
     items = call(urls["api"]+"addresses/"+recipient+"/balances")["items"]
     assert any(i["contract"] == address and i["value"] == "7" for i in items)
     if os.getenv("TEST_CHANNELS")=="true":
-        sp.run(["node","tests/channels.mjs",urls["api"],node],check=True,timeout=25)
+        sp.run(["node","tests/channels.mjs",urls["api"],node,account,recipient],check=True,timeout=25)
     print("PASS: Anvil deployment, balanceOf, internal call and verified ABI")
 finally:
     for proc in reversed(children):
