@@ -1,0 +1,5 @@
+INSERT INTO addresses(address) SELECT DISTINCT a
+FROM unnest($1::bytea[]) a
+WHERE a IS NOT NULL
+ORDER BY a
+ON CONFLICT DO NOTHING;
