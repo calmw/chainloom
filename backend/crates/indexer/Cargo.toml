@@ -1,0 +1,17 @@
+[package]
+name = "chainloom-indexer"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+chainloom-chain.workspace = true
+chainloom-rpc.workspace = true
+anyhow.workspace = true
+
+tokio.workspace = true
+chainloom-store.workspace = true
+tokio-util.workspace = true
+tracing.workspace = true
+sqlx.workspace = true
+futures-util = "0.3"
