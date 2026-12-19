@@ -151,6 +151,35 @@ pub fn activity(mut tx: Value) -> Value {
     }
     tx
 }
+pub fn reader(abi: Value, data: &[u8]) -> Option<impl FnOnce(&[u8]) -> Option<Value>> {
+    use alloy_dyn_abi::FunctionExt;
+    use alloy_json_abi::StateMutability;
+    let abi: JsonAbi = serde_json::from_value(abi).ok()?;
+    let selector = data.get(..4)?;
+    let mut matches = abi
+        .functions()
+        .filter(|f| f.selector().as_slice() == selector);
+    let f = matches.next()?.clone();
+    if matches.next().is_some()
+        || !matches!(
+            f.state_mutability,
+            StateMutability::View | StateMutability::Pure
+        )
+    {
+        return None;
+    }
+    let args = f.abi_decode_input(&data[4..]).ok()?;
+    if f.abi_encode_input(&args).ok()? != data {
+        return None;
+    }
+    Some(move |output: &[u8]| {
+        let values = f.abi_decode_output(output).ok()?;
+        if f.abi_encode_output(&values).ok()? != output {
+            return None;
+        }
+        Some(Value::Array(values.iter().map(display).collect()))
+    })
+}
 #[cfg(test)]
 mod tests {
     use super::*;
