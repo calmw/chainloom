@@ -1,0 +1,59 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="790" viewBox="0 0 1200 790" role="img" aria-labelledby="title desc">
+<title id="title">Chainloom 后端架构</title><desc id="desc">左侧从节点抓取数据并顺序写入 PostgreSQL，右侧通过 Axum 和查询服务读取数据库，底部为异步补全与运维。</desc>
+<defs><marker id="a" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0 0L8 4L0 8Z" fill="#48617a"/></marker></defs>
+<rect width="1200" height="790" rx="20" fill="#f1f5f9"/>
+<g font-family="Inter, PingFang SC, Microsoft YaHei, sans-serif">
+<text x="42" y="51" font-size="30" font-weight="700" fill="#112b45">Chainloom   /   Rust 后端架构</text>
+<text x="817" y="49" font-size="17" font-weight="500" fill="#172f49">单链部署   ·   箭头表示调用或读写方向</text>
+<text x="42" y="100" font-size="19" font-weight="700" fill="#08675d">01   索引写入    /    indexer</text>
+<rect x="42" y="120" width="518" height="80" rx="12" fill="white" stroke="#cbd7e3"/><rect x="54" y="135" width="5" height="50" rx="2" fill="#08675d"/>
+<text x="73" y="153" font-size="20" font-weight="700" fill="#08675d">EVM 节点</text>
+<text x="73" y="180" font-size="16" font-weight="500" fill="#425770">区块、交易、回执与最新高度</text>
+<rect x="42" y="232" width="518" height="80" rx="12" fill="white" stroke="#cbd7e3"/><rect x="54" y="247" width="5" height="50" rx="2" fill="#08675d"/>
+<text x="73" y="265" font-size="20" font-weight="700" fill="#08675d">Alloy + 自研 RPC 适配层</text>
+<text x="73" y="292" font-size="16" font-weight="500" fill="#425770">能力探测、双路限流、大块拆批与降级</text>
+<path d="M301 232v-30" stroke="#48617a" stroke-width="2.4" fill="none" marker-end="url(#a)"/>
+<g fill="white" stroke="#08675d">
+<rect x="42" y="344" width="251" height="80" rx="12"/>
+<rect x="309" y="344" width="251" height="80" rx="12"/>
+</g>
+<g fill="#08675d" font-size="18" font-weight="700">
+<text x="58" y="376">Realtime · 实时同步</text>
+<text x="325" y="376">Catchup · 并发回填</text>
+</g>
+<g fill="#425770" font-size="15">
+<text x="58" y="403">每次重启直接抓 latest</text>
+<text x="325" y="403">批次倒序 · 批内正序抓取</text>
+</g>
+<rect x="42" y="456" width="518" height="80" rx="12" fill="white" stroke="#cbd7e3"/><rect x="54" y="471" width="5" height="50" rx="2" fill="#08675d"/>
+<text x="73" y="489" font-size="20" font-weight="700" fill="#08675d">领域校验 + SQLx 写入</text>
+<text x="73" y="516" font-size="16" font-weight="500" fill="#425770">批内正序整理、逐块独立提交、区间合并与重组回退</text>
+
+<text x="640" y="100" font-size="19" font-weight="700" fill="#2357a1">02   浏览查询    /    api</text>
+<rect x="640" y="120" width="518" height="80" rx="12" fill="white" stroke="#cbd7e3"/><rect x="652" y="135" width="5" height="50" rx="2" fill="#2357a1"/>
+<text x="671" y="153" font-size="20" font-weight="700" fill="#2357a1">浏览器与 API 客户端</text>
+<text x="671" y="180" font-size="16" font-weight="500" fill="#425770">中文页面、REST v2、索引状态</text>
+<rect x="640" y="232" width="518" height="80" rx="12" fill="white" stroke="#cbd7e3"/><rect x="652" y="247" width="5" height="50" rx="2" fill="#2357a1"/>
+<text x="671" y="265" font-size="20" font-weight="700" fill="#2357a1">HTTP 入口    ·    Axum + Tower</text>
+<text x="671" y="292" font-size="16" font-weight="500" fill="#425770">路由、参数校验、超时与请求追踪</text>
+<path d="M899 200v30" stroke="#48617a" stroke-width="2.4" fill="none" marker-end="url(#a)"/>
+<rect x="640" y="344" width="518" height="80" rx="12" fill="white" stroke="#cbd7e3"/><rect x="652" y="359" width="5" height="50" rx="2" fill="#2357a1"/>
+<text x="671" y="377" font-size="20" font-weight="700" fill="#2357a1">查询服务    ·    query</text>
+<text x="671" y="404" font-size="16" font-weight="500" fill="#425770">主链过滤、游标分页、响应组装</text>
+<path d="M899 312v30" stroke="#48617a" stroke-width="2.4" fill="none" marker-end="url(#a)"/>
+<rect x="640" y="456" width="518" height="80" rx="12" fill="white" stroke="#cbd7e3"/><rect x="652" y="471" width="5" height="50" rx="2" fill="#2357a1"/>
+<text x="671" y="489" font-size="20" font-weight="700" fill="#2357a1">SQLx 只读访问</text>
+<text x="671" y="516" font-size="16" font-weight="500" fill="#425770">独立连接池、参数绑定、查询超时</text>
+<path d="M899 424v30" stroke="#48617a" stroke-width="2.4" fill="none" marker-end="url(#a)"/>
+<path d="M301 536v42" stroke="#48617a" stroke-width="2.4" fill="none" marker-end="url(#a)"/>
+<path d="M899 536v20H610v22" stroke="#48617a" stroke-width="2.4" fill="none" marker-end="url(#a)"/>
+<rect x="42" y="580" width="690" height="80" rx="12" fill="white" stroke="#cbd7e3"/><rect x="54" y="595" width="5" height="50" rx="2" fill="#6049a0"/>
+<text x="73" y="613" font-size="20" font-weight="700" fill="#6049a0">PostgreSQL 17    /    主链数据、同步进度与任务表</text>
+<text x="73" y="640" font-size="16" font-weight="500" fill="#425770">chain_state  ·  coverage  ·  missing_ranges  ·  canonical_transactions  ·  jobs</text>
+<rect x="798" y="580" width="360" height="80" rx="12" fill="white" stroke="#cbd7e3"/><rect x="810" y="595" width="5" height="50" rx="2" fill="#95501b"/>
+<text x="829" y="613" font-size="20" font-weight="700" fill="#95501b">独立 Worker · 字节码补全</text>
+<text x="829" y="640" font-size="16" font-weight="500" fill="#425770">按块哈希读取，复核租约和主链</text>
+<path d="M798 620H734" stroke="#48617a" stroke-width="2.4" fill="none" marker-end="url(#a)"/>
+<rect x="42" y="693" width="1116" height="65" rx="12" fill="#152f49"/>
+<text x="65" y="734" font-size="18" font-weight="500" fill="white">运行保障     Rust / Tokio     ·     配置与迁移     ·     tracing 请求追踪     ·     Prometheus 指标     ·     健康检查与优雅停机</text>
+</g><path d="M168 344v-30" stroke="#48617a" stroke-width="2" marker-end="url(#a)"/><path d="M168 424v30" stroke="#48617a" stroke-width="2" marker-end="url(#a)"/><path d="M435 344v-30" stroke="#48617a" stroke-width="2" marker-end="url(#a)"/><path d="M435 424v30" stroke="#48617a" stroke-width="2" marker-end="url(#a)"/></svg>
