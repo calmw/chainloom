@@ -1,0 +1,185 @@
+//! Guards for late results. The store must recheck these under its transaction lock.
+use chainloom_chain::BlockRef;
+#[derive(Clone, Copy, Debug)]
+pub struct JobAnchor {
+    pub block: BlockRef,
+    pub epoch: u64,
+}
+impl JobAnchor {
+    pub fn is_current(self, canonical: BlockRef, epoch: u64) -> bool {
+        self.block == canonical && self.epoch == epoch
+    }
+}
+
+use anyhow::{Result, ensure};
+use chainloom_chain::{Address, B256, ChainIdentity, keccak256};
+use chainloom_rpc::{AlloyProvider, ChainProvider};
+use sqlx::PgPool;
+use std::time::Duration;
+use tokio_util::sync::CancellationToken;
+
+mod trace;
+type Lease = (i64, Vec<u8>, Vec<u8>, String, i64, String);
+pub async fn run(
+    pool: PgPool,
+    node: AlloyProvider,
+    expected: ChainIdentity,
+    stop: CancellationToken,
+) -> Result<()> {
+    ensure!(
+        tokio::time::timeout(Duration::from_secs(15), node.identity()).await?? == expected,
+        "wrong RPC chain"
+    );
+    loop {
+        if stop.is_cancelled() {
+            return Ok(());
+        }
+        let valid: Option<bool> = sqlx::query_scalar(
+            "SELECT chain_id=$1::text::numeric AND genesis_hash=$2 FROM chain_state",
+        )
+        .bind(expected.chain_id.to_string())
+        .bind(expected.genesis.as_slice())
+        .fetch_optional(&pool)
+        .await?;
+        ensure!(valid != Some(false), "wrong database chain");
+        let job: Option<Lease> = sqlx::query_as(include_str!("sql/claim.sql"))
+            .fetch_optional(&pool)
+            .await?;
+        let Some((id, hash, key, token, epoch, kind)) = job else {
+            tokio::select! {_=stop.cancelled()=>return Ok(()),_=tokio::time::sleep(Duration::from_secs(1))=>continue}
+        };
+        ensure!(hash.len() == 32, "invalid contract job");
+        let result = tokio::time::timeout(
+            Duration::from_secs(25),
+            fetch(&node, &kind, &key, &pool, B256::from_slice(&hash)),
+        )
+        .await;
+        let mut tx = pool.begin().await?;
+        let current: i64 = sqlx::query_scalar("SELECT epoch FROM chain_state")
+            .fetch_one(&mut *tx)
+            .await?;
+        if current != epoch {
+            tx.rollback().await?;
+            continue;
+        }
+        if let Ok(Ok(code)) = result {
+            let claimed = sqlx::query(include_str!("sql/complete.sql"))
+                .bind(id)
+                .bind(&token)
+                .bind(&hash)
+                .execute(&mut *tx)
+                .await?;
+            if claimed.rows_affected() == 1 {
+                save(&mut tx, code, &key, &hash).await?;
+            }
+        } else {
+            tracing::warn!(id, kind, "enrichment failed");
+            sqlx::query(include_str!("sql/fail.sql"))
+                .bind(id)
+                .bind(&token)
+                .execute(&mut *tx)
+                .await?;
+        }
+        tx.commit().await?;
+    }
+}
+
+enum Snapshot {
+    Trace(serde_json::Value),
+    TokenBalance(Option<chainloom_chain::U256>, chainloom_chain::U256),
+    Code(Vec<u8>),
+    Balance(chainloom_chain::U256),
+    Token(chainloom_rpc::TokenMetadata),
+}
+async fn fetch(
+    node: &AlloyProvider,
+    kind: &str,
+    key: &[u8],
+    pool: &PgPool,
+    b: B256,
+) -> Result<Snapshot> {
+    if kind == "trace" {
+        let hashes = sqlx::query_scalar(
+            "SELECT tx_hash FROM tx_inclusions WHERE block_hash=$1 ORDER BY tx_index",
+        )
+        .bind(b.as_slice())
+        .fetch_all(pool)
+        .await?;
+        return Ok(Snapshot::Trace(trace::flatten(
+            node.trace_block(b, &hashes).await?,
+            hashes,
+        )?));
+    }
+    if kind == "token_balance" {
+        ensure!(key.len() >= 40, "invalid asset key");
+        let id = if key.len() > 40 {
+            Some(std::str::from_utf8(&key[40..])?.parse()?)
+        } else {
+            None
+        };
+        return Ok(Snapshot::TokenBalance(
+            id,
+            node.token_balance(
+                Address::from_slice(&key[..20]),
+                Address::from_slice(&key[20..40]),
+                id,
+                b,
+            )
+            .await?,
+        ));
+    }
+    ensure!(key.len() == 20, "invalid address");
+    let a = Address::from_slice(key);
+    Ok(match kind {
+        "contract_code" => Snapshot::Code(node.code_at(a, b).await?),
+        "native_balance" => Snapshot::Balance(node.balance_at(a, b).await?),
+        "erc20_metadata" => Snapshot::Token(node.token_at(a, b).await?),
+        _ => anyhow::bail!("unknown job"),
+    })
+}
+async fn save(
+    db: &mut sqlx::PgConnection,
+    snapshot: Snapshot,
+    key: &[u8],
+    hash: &[u8],
+) -> Result<()> {
+    match snapshot {
+        Snapshot::Trace(rows) => {
+            sqlx::query(include_str!("sql/traces.sql"))
+                .bind(hash)
+                .bind(rows)
+                .execute(db)
+                .await?;
+        }
+        Snapshot::TokenBalance(id, value) => {
+            sqlx::query("INSERT INTO balance_snapshots(address,contract,token_id,block_hash,height,value) SELECT $1,$2,$3::text::numeric,hash,height,$5::text::numeric FROM blocks WHERE hash=$4 AND canonical ON CONFLICT DO NOTHING")
+ .bind(&key[20..40]).bind(&key[..20]).bind(id.map(|i|i.to_string())).bind(hash).bind(value.to_string()).execute(db).await?;
+        }
+        Snapshot::Code(code) => {
+            sqlx::query("INSERT INTO contract_codes VALUES($1,$2,$3,$4) ON CONFLICT DO NOTHING")
+                .bind(key)
+                .bind(hash)
+                .bind(keccak256(&code).as_slice())
+                .bind(code)
+                .execute(db)
+                .await?;
+        }
+        Snapshot::Balance(amount) => {
+            sqlx::query("INSERT INTO balance_snapshots(address,block_hash,height,value) SELECT $1,hash,height,$3::text::numeric FROM blocks WHERE hash=$2 AND canonical ON CONFLICT DO NOTHING")
+ .bind(key).bind(hash).bind(amount.to_string()).execute(db).await?;
+        }
+        Snapshot::Token(t) => {
+            sqlx::query("INSERT INTO addresses(address) VALUES ($1) ON CONFLICT DO NOTHING")
+                .bind(key)
+                .execute(&mut *db)
+                .await?;
+            sqlx::query("INSERT INTO token_registry(contract) VALUES ($1) ON CONFLICT DO NOTHING")
+                .bind(key)
+                .execute(&mut *db)
+                .await?;
+            sqlx::query("INSERT INTO token_snapshots(contract,standard,name,symbol,decimals,total_supply,source_block) VALUES($1,'ERC-20',$2,$3,$4,$5::text::numeric,$6) ON CONFLICT DO NOTHING")
+ .bind(key).bind(t.name).bind(t.symbol).bind(i16::from(t.decimals)).bind(t.supply.to_string()).bind(hash).execute(db).await?;
+        }
+    }
+    Ok(())
+}

@@ -1,0 +1,15 @@
+[package]
+name = "chainloom-enrich"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+chainloom-chain.workspace = true
+chainloom-rpc.workspace = true
+anyhow.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+sqlx.workspace = true
+tracing.workspace = true
+serde_json="1"
