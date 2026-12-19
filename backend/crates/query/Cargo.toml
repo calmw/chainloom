@@ -1,0 +1,13 @@
+[package]
+name = "chainloom-query"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+serde_json = "1"
+chainloom-store.workspace = true
+
+alloy-dyn-abi = "1"
+alloy-json-abi = "1"
+chainloom-chain.workspace = true

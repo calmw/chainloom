@@ -1,0 +1,118 @@
+//! Operational and canonical chain queries.
+use axum::{Router, extract::State, http::StatusCode, routing::get};
+use chainloom_query::Queries;
+use tower_http::trace::TraceLayer;
+
+pub fn router(queries: Option<Queries>) -> Router {
+    Router::new()
+        .route("/health/live", get(|| async { "ok" }))
+        .route("/health/ready", get(ready))
+        .route("/index-status", get(status))
+        .route("/api/v1/transactions/{hash}/activity", get(activity))
+        .route("/api/v1/addresses/{address}/balances", get(balances))
+        .route("/api/v1/tokens/{contract}", get(token))
+        .route("/api/v1/tokens/{contract}/instances/{id}", get(instance))
+        .route("/api/v1/signatures/{selector}", get(signatures))
+        .with_state(queries)
+        .layer(TraceLayer::new_for_http())
+}
+async fn ready(State(queries): State<Option<Queries>>) -> StatusCode {
+    if let Some(q) = queries
+        && q.ready().await
+    {
+        return StatusCode::OK;
+    }
+    StatusCode::SERVICE_UNAVAILABLE
+}
+
+async fn status(
+    State(q): State<Option<Queries>>,
+) -> Result<axum::Json<serde_json::Value>, StatusCode> {
+    q.ok_or(StatusCode::SERVICE_UNAVAILABLE)?
+        .index_status()
+        .await
+        .map(axum::Json)
+        .ok_or(StatusCode::SERVICE_UNAVAILABLE)
+}
+use axum::{Json, extract::Path};
+use chainloom_chain::{Address, B256, hex};
+use chainloom_query::decode;
+type Response = Result<Json<serde_json::Value>, StatusCode>;
+async fn activity(State(q): State<Option<Queries>>, Path(hash): Path<String>) -> Response {
+    let hash = hash.parse::<B256>().map_err(|_| StatusCode::BAD_REQUEST)?;
+    let tx = q
+        .ok_or(StatusCode::SERVICE_UNAVAILABLE)?
+        .0
+        .activity(hash.as_slice())
+        .await
+        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?
+        .ok_or(StatusCode::NOT_FOUND)?;
+    Ok(Json(decode::activity(tx)))
+}
+async fn balances(State(q): State<Option<Queries>>, Path(address): Path<String>) -> Response {
+    let a = address
+        .parse::<Address>()
+        .map_err(|_| StatusCode::BAD_REQUEST)?;
+    q.ok_or(StatusCode::SERVICE_UNAVAILABLE)?
+        .0
+        .balances(a.as_slice())
+        .await
+        .map(Json)
+        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)
+}
+async fn token(State(q): State<Option<Queries>>, Path(contract): Path<String>) -> Response {
+    let a = contract
+        .parse::<Address>()
+        .map_err(|_| StatusCode::BAD_REQUEST)?;
+    q.ok_or(StatusCode::SERVICE_UNAVAILABLE)?
+        .0
+        .token(a.as_slice())
+        .await
+        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?
+        .map(Json)
+        .ok_or(StatusCode::NOT_FOUND)
+}
+async fn instance(
+    State(q): State<Option<Queries>>,
+    Path((contract, id)): Path<(String, String)>,
+) -> Response {
+    let a = contract
+        .parse::<Address>()
+        .map_err(|_| StatusCode::BAD_REQUEST)?;
+    let id = id
+        .parse::<chainloom_chain::U256>()
+        .map_err(|_| StatusCode::BAD_REQUEST)?;
+    q.ok_or(StatusCode::SERVICE_UNAVAILABLE)?
+        .0
+        .instance(a.as_slice(), id.to_string())
+        .await
+        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?
+        .map(Json)
+        .ok_or(StatusCode::NOT_FOUND)
+}
+async fn signatures(Path(selector): Path<String>) -> Response {
+    let key = hex::decode(selector).map_err(|_| StatusCode::BAD_REQUEST)?;
+    if !matches!(key.len(), 4 | 32) {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+    Ok(Json(decode::signatures(&key)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tower::ServiceExt;
+    #[tokio::test]
+    async fn no_database() {
+        for (path, status) in [
+            ("/health/live", 200),
+            ("/health/ready", 503),
+            ("/unknown", 404),
+        ] {
+            let req = axum::http::Request::get(path)
+                .body(axum::body::Body::empty())
+                .unwrap();
+            assert_eq!(router(None).oneshot(req).await.unwrap().status(), status);
+        }
+    }
+}
