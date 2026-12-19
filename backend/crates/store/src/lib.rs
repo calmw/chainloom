@@ -13,7 +13,14 @@ pub async fn connect(url: &str, limit: u32) -> Result<PgPool, sqlx::Error> {
 pub struct ReadStore(PgPool);
 impl ReadStore {
     pub async fn open(url: &str) -> Result<Self, sqlx::Error> {
-        Ok(Self(connect(url, 20).await?))
+        Ok(Self(PgPoolOptions::new()
+.max_connections(20)
+.acquire_timeout(std::time::Duration::from_secs(2))
+.after_connect(|conn,_| Box::pin(async move {
+sqlx::query("SELECT set_config('statement_timeout','4s',false), set_config('lock_timeout','500ms',false)").execute(conn).await?;
+Ok(())
+}))
+.connect(url).await?))
     }
     pub async fn ready(&self) -> bool {
         sqlx::query("SELECT height FROM blocks LIMIT 0")

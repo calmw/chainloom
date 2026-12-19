@@ -33,3 +33,5 @@ GRANT EXECUTE ON FUNCTION cl_account(bytea,text,text,bigint,jsonb) TO chainloom_
 GRANT SELECT ON explorer_operations,call_traces,native_market_history TO chainloom_api;
 GRANT INSERT ON call_traces TO chainloom_worker;
 GRANT SELECT(block_hash) ON call_traces TO chainloom_indexer;
+GRANT SELECT ON canonical_days,explorer_counts TO chainloom_api,chainloom_stats;
+GRANT SELECT(observed_at) ON pending_payload TO chainloom_api;
