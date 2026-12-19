@@ -1,0 +1,83 @@
+# Use from the repository root with -f compose.yaml -f deploy/services.yaml
+x-service: &service
+  image: ${CHAINLOOM_IMAGE:-chainloom-backend:local}
+  restart: unless-stopped
+  stop_grace_period: 30s
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: [no-new-privileges:true]
+  depends_on:
+    roles: {condition: service_completed_successfully}
+x-node: &node
+  RPC_URL: ${RPC_URL:?Set RPC_URL}
+  CHAIN_ID: ${CHAIN_ID:?Set CHAIN_ID}
+  GENESIS_HASH: ${GENESIS_HASH:?Set GENESIS_HASH}
+services:
+  migrate:
+    <<: *service
+    build: ./backend
+    command: [migrate]
+    restart: "no"
+    depends_on:
+      postgres: {condition: service_healthy}
+    environment:
+      DATABASE_URL: postgres://chainloom:${POSTGRES_PASSWORD}@postgres/chainloom
+  roles:
+    image: postgres:17
+    restart: "no"
+    depends_on:
+      migrate: {condition: service_completed_successfully}
+    volumes:
+      - ./deploy:/bootstrap:ro
+    environment:
+      PGPASSWORD: ${POSTGRES_PASSWORD}
+      API_PASSWORD: ${API_PASSWORD:?Set API_PASSWORD}
+      INDEXER_PASSWORD: ${INDEXER_PASSWORD:?Set INDEXER_PASSWORD}
+      WORKER_PASSWORD: ${WORKER_PASSWORD:?Set WORKER_PASSWORD}
+      STATS_PASSWORD: ${STATS_PASSWORD:?Set STATS_PASSWORD}
+      VERIFIER_PASSWORD: ${VERIFIER_PASSWORD:?Set VERIFIER_PASSWORD}
+    command: [psql, -h, postgres, -U, chainloom, -d, chainloom, -f, /bootstrap/roles.sql]
+  api:
+    <<: *service
+    command: [run, --mode, api, --bind, "0.0.0.0:8080"]
+    environment:
+      READ_DATABASE_URL: postgres://chainloom_api:${API_PASSWORD}@postgres/chainloom
+    ports: ["127.0.0.1:8080:8080"]
+  indexer:
+    <<: *service
+    command: [run, --mode, indexer]
+    environment:
+      <<: *node
+      START_HEIGHT: ${START_HEIGHT:?Choose history lower bound}
+      INDEX_NATIVE_BALANCES: ${INDEX_NATIVE_BALANCES:-false}
+      INDEX_ERC20_METADATA: ${INDEX_ERC20_METADATA:-false}
+      INDEX_TOKEN_BALANCES: ${INDEX_TOKEN_BALANCES:-false}
+      INDEX_TRACES: ${INDEX_TRACES:-false}
+      DATABASE_URL: postgres://chainloom_indexer:${INDEXER_PASSWORD}@postgres/chainloom
+  worker:
+    <<: *service
+    command: [run, --mode, worker]
+    environment:
+      <<: *node
+      DATABASE_URL: postgres://chainloom_worker:${WORKER_PASSWORD}@postgres/chainloom
+  stats:
+    <<: *service
+    command: [run, --mode, stats, --bind, "0.0.0.0:8080"]
+    ports: ["127.0.0.1:8081:8080"]
+    environment:
+      READ_DATABASE_URL: postgres://chainloom_stats:${STATS_PASSWORD}@postgres/chainloom
+  verifier:
+    <<: *service
+    image: ${VERIFIER_IMAGE:-chainloom-verifier:local}
+    build:
+      context: ./backend
+      target: verifier
+      args:
+        SOLC_VERSION: ${SOLC_VERSION:-0.8.30}
+    mem_limit: 1g
+    cpus: 1
+    pids_limit: 64
+    ports: ["127.0.0.1:8082:8080"]
+    environment:
+      VERIFIER_TOKEN: ${VERIFIER_TOKEN:?Set VERIFIER_TOKEN}
+      DATABASE_URL: postgres://chainloom_verifier:${VERIFIER_PASSWORD}@postgres/chainloom
