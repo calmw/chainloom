@@ -3,6 +3,7 @@ use axum::{Router, extract::State, http::StatusCode, routing::get};
 use chainloom_query::Queries;
 use tower_http::trace::TraceLayer;
 
+mod v2;
 pub fn router(queries: Option<Queries>) -> Router {
     Router::new()
         .route("/health/live", get(|| async { "ok" }))
@@ -13,6 +14,13 @@ pub fn router(queries: Option<Queries>) -> Router {
         .route("/api/v1/tokens/{contract}", get(token))
         .route("/api/v1/tokens/{contract}/instances/{id}", get(instance))
         .route("/api/v1/signatures/{selector}", get(signatures))
+        .route("/api/v2/{*path}", get(v2::handler))
+        .layer(
+            tower_http::cors::CorsLayer::new()
+                .allow_origin(tower_http::cors::Any)
+                .allow_methods([axum::http::Method::GET])
+                .allow_headers(tower_http::cors::Any),
+        )
         .with_state(queries)
         .layer(TraceLayer::new_for_http())
 }
