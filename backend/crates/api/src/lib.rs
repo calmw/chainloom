@@ -6,6 +6,7 @@ use tower_http::trace::TraceLayer;
 mod account;
 mod channels;
 mod compat;
+mod extra;
 mod read;
 mod v2;
 mod verify;
@@ -32,6 +33,25 @@ pub fn router(queries: Option<Queries>) -> Router {
         .route("/api", get(compat::scan))
         .route("/api/v1/graphql", axum::routing::post(compat::graphql))
         .route("/graphql", axum::routing::post(compat::graphql))
+        .route("/api/v1/search", get(extra::v1_search))
+        .route("/api/account/v2/get_csrf", get(account::csrf))
+        .route("/api/account/v2/siwe_message", get(account::siwe_message))
+        .route(
+            "/api/account/v2/authenticate_via_wallet",
+            axum::routing::post(account::wallet),
+        )
+        .route(
+            "/api/account/v2/send_otp",
+            axum::routing::post(account::send_otp),
+        )
+        .route(
+            "/api/account/v2/confirm_otp",
+            axum::routing::post(account::confirm_otp),
+        )
+        .route(
+            "/api/account/auth/logout",
+            get(account::logout).post(account::logout),
+        )
         .route(
             "/api/account/v2/user/{*resource}",
             get(account::handle)
@@ -48,7 +68,14 @@ pub fn router(queries: Option<Queries>) -> Router {
             "/api/v2/smart-contracts/{address}/verification/via/{method}",
             axum::routing::post(verify::submit),
         )
-        .route("/api/v2/{*path}", get(v2::handler))
+        .route(
+            "/api/v2/{*path}",
+            get(v2::handler).post(extra::write).patch(extra::write),
+        )
+        .layer(axum::middleware::from_fn_with_state(
+            queries.clone(),
+            epoch_headers,
+        ))
         .layer(axum::Extension(bus))
         .layer(
             tower_http::cors::CorsLayer::new()
@@ -64,6 +91,27 @@ pub fn router(queries: Option<Queries>) -> Router {
         )
         .with_state(queries)
         .layer(TraceLayer::new_for_http())
+}
+async fn epoch_headers(
+    State(queries): State<Option<Queries>>,
+    request: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> axum::response::Response {
+    let mut response = next.run(request).await;
+    if let Some(q) = queries
+        && let Ok(Some((epoch, revision))) =
+            sqlx::query_as::<_, (i64, i64)>("SELECT epoch,coverage_revision FROM chain_state")
+                .fetch_optional(q.0.pool())
+                .await
+    {
+        if let Ok(value) = epoch.to_string().parse() {
+            response.headers_mut().insert("x-chain-epoch", value);
+        }
+        if let Ok(value) = revision.to_string().parse() {
+            response.headers_mut().insert("x-coverage-revision", value);
+        }
+    }
+    response
 }
 async fn ready(State(queries): State<Option<Queries>>) -> StatusCode {
     if let Some(q) = queries

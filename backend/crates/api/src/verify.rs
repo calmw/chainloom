@@ -41,6 +41,12 @@ pub async fn submit(
             Ok(()) => json!({"status":"success"}),
             Err(message) => json!({"status":"error","errors":{"contract_source_code":[message]}}),
         };
+        let event = if payload["status"] == "success" {
+            "smart_contract_was_verified"
+        } else {
+            "smart_contract_was_not_verified"
+        };
+        let _ = bus.send(Arc::new((topic.clone(), event.into(), json!({}))));
         let _ = bus.send(Arc::new((topic, "verification_result".into(), payload)));
     });
     Ok(Json(

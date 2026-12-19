@@ -157,7 +157,8 @@ if __name__ == "__main__":
     threading.Thread(target=node.serve_forever, daemon=True).start()
     env = dict(os.environ, RPC_URL=f"http://127.0.0.1:{node.server_port}", CHAIN_ID="1",
                GENESIS_HASH=block_hash(0), START_HEIGHT="0", INDEX_PENDING="true",INDEX_NFT_URI="true",INDEX_UNCLES="true",INDEX_TOKEN_BALANCES="true",INDEX_TRACES="true",INDEX_NATIVE_BALANCES="true", INDEX_ERC20_METADATA="true", CHAINLOOM_BIND="127.0.0.1:39191",
-               READ_DATABASE_URL=os.getenv("READ_DATABASE_URL", os.environ["DATABASE_URL"]))
+               READ_DATABASE_URL=os.getenv("READ_DATABASE_URL", os.environ["DATABASE_URL"]),
+               ACCOUNT_DEV_OTP="true")
     env.update(IPFS_GATEWAY=env["RPC_URL"], MARKET_URL=env["RPC_URL"]+"/quote")
     procs = []
     try:

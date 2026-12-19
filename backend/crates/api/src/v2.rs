@@ -248,6 +248,9 @@ pub async fn get(p: &PgPool, path: &str, params: &Params, csv: bool) -> Result<V
     if let ["tokens", _, "instances", token, ..] = route {
         id = Some(token.parse::<U256>().map_err(|_| INVALID)?.to_string());
     }
+    if let Some(data) = crate::extra::lookup(p, route, params).await? {
+        return Ok(data);
+    }
     let text = param("q").trim();
     macro_rules! one {
         ($sql:expr $(,$arg:expr)*) => {

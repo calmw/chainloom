@@ -90,6 +90,18 @@ def check(address, tx, sql):
     with urlopen(Request(api+"/api/v1/graphql",query,{"Content-Type":"application/json"})) as res:
         assert json.load(res)["data"]["transaction"]["blockNumber"] == 15
     assert json.load(urlopen(api+"/api?module=account&action=balance&address="+address))["result"] == "115"
+    assert get("config/public-metrics")["update_period_hours"]==24
+    assert get("config/db-background-migrations")["migrations"]==[]
+    assert get("key")["message"]=="OK"
+    assert get("optimism/batches")["items"]==[]
+    assert get("proxy/account-abstraction/status")["enabled"]
+    assert get("validators/stability")["items"]==[]
+    req=Request(api+"/api/v2/tokens/batch", json.dumps({"address_hashes":[address]}).encode(), {"Content-Type":"application/json"})
+    assert json.load(urlopen(req))[0]["address_hash"]==address
+    with urlopen(api+"/api/v1/search?q="+address) as res:
+        assert json.load(res)["items"]
+    assert json.load(urlopen(api+"/api?module=account&action=txlistinternal&address="+address))["status"]=="1"
+    assert json.load(urlopen(api+"/api?module=contract&action=getsourcecode&address="+address))["status"]=="1"
     print("PASS: explorer queries, pagination, CSV, GraphQL and account compatibility")
 
 
@@ -109,6 +121,12 @@ def accounts(sql,address):
         assert request(first,path)["items"][0]["address_hash"]==address
         assert not request(second,path)["items"]
         assert not request(second,path+"/"+str(entry["id"]),"DELETE")["deleted"]
+    abi=request(first,"custom_abis","POST",dict(name="erc20",address_hash=address,abi=[{"type":"function","name":"transfer"}]))
+    assert request(first,"custom_abis")["items"][0]["id"]==abi["id"]
+    host="http://127.0.0.1:39191"
+    otp=json.load(urlopen(Request(host+"/api/account/v2/send_otp", json.dumps({"email":"user@example.com"}).encode(), {"Content-Type":"application/json"})))
+    token_res=urlopen(Request(host+"/api/account/v2/confirm_otp", json.dumps({"email":"user@example.com","code":otp["dev_code"]}).encode(), {"Content-Type":"application/json"}))
+    assert json.load(token_res)["ok"]
     key=request(first,"api_keys","POST",dict(name="reader"))
     assert request(key["api_key"],"watchlist")["items"][0]["name"]=="owner"
     assert request(first,"api_keys","GET")[0]["api_key"]!=key["api_key"]

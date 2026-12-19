@@ -59,8 +59,28 @@ pub fn start(pool: Option<PgPool>) -> Bus {
                                     "current_coin_balance",
                                     json!({"coin_balance":value,"block_number":height,"exchange_rate":rate}),
                                 );
+                                emit(
+                                    &topic,
+                                    "coin_balance",
+                                    json!({"coin_balance":value,"block_number":height,"exchange_rate":rate}),
+                                );
                             } else {
                                 emit(&topic, "token_balance", json!({"block_number":height}));
+                                emit(
+                                    &topic,
+                                    "updated_token_balances_erc_20",
+                                    json!({"block_number":height}),
+                                );
+                                emit(
+                                    &topic,
+                                    "updated_token_balances_erc_721",
+                                    json!({"block_number":height}),
+                                );
+                                emit(
+                                    &topic,
+                                    "updated_token_balances_erc_1155",
+                                    json!({"block_number":height}),
+                                );
                             }
                         }
                     }
@@ -174,7 +194,41 @@ pub fn start(pool: Option<PgPool>) -> Bus {
                             for t in &transfers{
                                 if let Some(a)=t["token"]["address_hash"].as_str(){*counts.entry(a).or_insert(0usize)+=1}
                             }
-                            for (a,count) in counts{emit(&format!("tokens:{a}"),"token_transfer",json!({"token_transfer":count}));}
+                            for (a,count) in &counts{
+                                emit(&format!("tokens:{a}"),"token_transfer",json!({"token_transfer":count}));
+                                if let Ok(Some(supply))=sqlx::query_scalar::<_,Option<String>>("SELECT total_supply::text FROM tokens WHERE contract=decode($1,'hex')").bind(a.trim_start_matches("0x")).fetch_optional(&pool).await{
+                                    emit(&format!("tokens:{a}"),"total_supply",json!({"total_supply":supply}));
+                                }
+                            }
+                            if let Ok(instances)=sqlx::query_scalar::<_,Value>("SELECT item FROM explorer_instances WHERE item->'token'->>'address_hash'=ANY($1) AND item->'metadata' IS NOT NULL AND item->'metadata'<>'null'::jsonb").bind(counts.keys().cloned().collect::<Vec<_>>()).fetch_all(&pool).await{
+                                for inst in instances{
+                                    if let Some(a)=inst["token"]["address_hash"].as_str(){
+                                        emit(&format!("token_instances:{a}"),"fetched_token_instance_metadata",json!({"token_instance":inst}));
+                                    }
+                                }
+                            }
+                        }
+                        for t in &items {
+                            if let Some(created) = t["created_contract"]["hash"].as_str() {
+                                emit(
+                                    &format!("addresses:{created}"),
+                                    "changed_bytecode",
+                                    json!({}),
+                                );
+                                if let Ok(Some(code)) = sqlx::query_scalar::<_, String>(
+                                    "SELECT cl_hex(runtime_code) FROM current_contract_codes WHERE address=decode($1,'hex')",
+                                )
+                                .bind(created.trim_start_matches("0x"))
+                                .fetch_optional(&pool)
+                                .await
+                                {
+                                    emit(
+                                        &format!("addresses:{created}"),
+                                        "fetched_bytecode",
+                                        json!({"fetched_bytecode":code}),
+                                    );
+                                }
+                            }
                         }
                         for t in items {
                             if let Some(h) = t["hash"].as_str() {
