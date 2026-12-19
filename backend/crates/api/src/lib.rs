@@ -3,9 +3,16 @@ use axum::{Router, extract::State, http::StatusCode, routing::get};
 use chainloom_query::Queries;
 use tower_http::trace::TraceLayer;
 
+mod channels;
 mod v2;
 pub fn router(queries: Option<Queries>) -> Router {
+    let bus = channels::start(queries.as_ref().map(|q| q.0.pool().clone()));
     Router::new()
+        .merge(
+            Router::new()
+                .route("/socket/v2/websocket", get(channels::upgrade))
+                .with_state(bus),
+        )
         .route("/health/live", get(|| async { "ok" }))
         .route("/health/ready", get(ready))
         .route("/index-status", get(status))
