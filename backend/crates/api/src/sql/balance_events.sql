@@ -5,6 +5,7 @@ WITH batch AS MATERIALIZED (
   decode(substr(payload->>'contract',3),'hex') contract
  FROM chain_events
  WHERE writer>=pg_snapshot_xmin($1::text::pg_snapshot)
+ AND writer<pg_snapshot_xmax($2::text::pg_snapshot)
  AND NOT pg_visible_in_snapshot(writer,$1::text::pg_snapshot)
  AND pg_visible_in_snapshot(writer,$2::text::pg_snapshot) AND id>$3
  ORDER BY id LIMIT 64
@@ -22,7 +23,8 @@ SELECT (SELECT max(id) FROM batch),g.topic,g.event,
   'value',coalesce(g.value,0)::text,'block_number',coalesce(g.block_height,0),
   'block_hash',cl_hex(g.block_hash),'exchange_rate',(SELECT closing_price::text FROM native_market_history
    WHERE day BETWEEN current_date-1 AND current_date ORDER BY day DESC LIMIT 1))
- ELSE jsonb_build_object('standard',g.standard,'block_number',g.payload->'block_number',
+ ELSE jsonb_build_object('standard',g.standard,'block_number',coalesce((SELECT max(cur.block_height) FROM token_current_balances cur
+    WHERE cur.address=g.addr AND cur.contract=g.contract),0),
   'items',coalesce((SELECT jsonb_agg(x.item) FROM (
     SELECT jsonb_build_object('token',t.item,'value',b.value::text,'token_id',b.token_id::text,'token_instance',null) item
     FROM token_current_balances b JOIN explorer_tokens t USING(contract)

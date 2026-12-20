@@ -72,7 +72,7 @@ def reply(req):
         requests.append(n)
         if n == 1 and blocked:
             return None
-    tx = dict(**pos, hash=x, nonce="0x0", value="0x1", gas="0x10000", input="0x", to=None)
+    tx = dict(**pos, hash=x, nonce="0x0", value="0x1", gas="0x10000", input="0x60806040", to=None)
     tx["from"] = address
     return dict(number=hex(n), hash=h, parentHash=block_hash(n-1), miner=address,
                 gasLimit="0x10000", gasUsed="0x1" if has_tx else "0x0",
@@ -153,6 +153,8 @@ if __name__ == "__main__":
         compiled = sp.check_output([os.environ["SOLC_PATH"],"--standard-json","--no-import-callback"],
                                    input=json.dumps(payload),text=True)
         runtime = "0x"+json.loads(compiled)["contracts"]["Sample.sol"]["Sample"]["evm"]["deployedBytecode"]["object"]
+    # Match the 16 concurrent Worker requests plus Indexer traffic.
+    ThreadingHTTPServer.request_queue_size = 64
     node = ThreadingHTTPServer(("127.0.0.1", 0), Node)
     threading.Thread(target=node.serve_forever, daemon=True).start()
     env = dict(os.environ, RPC_URL=f"http://127.0.0.1:{node.server_port}", CHAIN_ID="1",

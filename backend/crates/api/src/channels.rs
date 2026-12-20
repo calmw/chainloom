@@ -29,7 +29,11 @@ pub fn start(pool: Option<PgPool>) -> Bus {
             loop {
                 interval.tick().await;
                 if tx.receiver_count() == 0 {
-                    seen = None;
+                    // Keep a baseline before the first join so its first event isn't skipped.
+                    seen = sqlx::query_scalar("SELECT pg_current_snapshot()::text")
+                        .fetch_one(&pool)
+                        .await
+                        .ok();
                     boundary = None;
                     after = 0;
                     status = Value::Null;

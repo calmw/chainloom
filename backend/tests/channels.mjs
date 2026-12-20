@@ -1,7 +1,20 @@
 // Node 22+. Called only with the temporary local node created by local_evm.py.
 import assert from 'node:assert/strict';
-const [api, node, from, to] = process.argv.slice(2);
-const ws = new WebSocket(api.replace('http:', 'ws:').replace('/api/v1/', '/socket/v2/websocket?vsn=2.0.0'));
+const [api, node, from, to, second] = process.argv.slice(2);
+const connect = url => new WebSocket(url.replace('http:', 'ws:').replace('/api/v1/', '/socket/v2/websocket?vsn=2.0.0'));
+const ws = connect(api);
+const peer = connect(second);
+let peerBalance=false;
+peer.onopen=()=>peer.send(JSON.stringify(['5','5','addresses:'+to,'phx_join',{}]));
+peer.onmessage=({data})=>{
+ const [, ,topic,event,payload]=JSON.parse(data);
+ if(event==='current_coin_balance'){
+   assert.equal(topic,'addresses:'+to);
+   assert.equal(payload.block_number,3);
+   peerBalance=true;
+   finish();
+ }
+};
 const send = (...args) => ws.send(JSON.stringify(args));
 const timer = setTimeout(() => { console.error('Phoenix channel timeout');process.exit(1); }, 18000);
 let block=false, balance=false;
@@ -20,8 +33,8 @@ ws.onmessage = async ({data}) => {
       assert.ok('result' in await result.json());
     } else if (ref === '3') {
       clearTimeout(timer);
-      console.log('PASS: Phoenix join, heartbeat, Anvil new block, address balance and leave');
-      ws.close();
+      console.log('PASS: Phoenix join, heartbeat, Anvil new block, both APIs received balance and leave');
+      peer.close(); ws.close();
     }
   } else if (event === 'new_block') {
     assert.equal(topic,'blocks:new_block');
@@ -34,7 +47,10 @@ ws.onmessage = async ({data}) => {
     assert.ok(BigInt(payload.coin_balance)>0n);
     balance=true;
   }
-  if (block && balance) {
+  finish();
+};
+function finish(){
+  if (block && balance && peerBalance) {
     block=false;
     send('1','3','blocks:new_block','phx_leave',{});
   }

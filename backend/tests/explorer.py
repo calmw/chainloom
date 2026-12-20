@@ -59,7 +59,7 @@ def check(address, tx, sql):
     assert "flattened-code" in get("smart-contracts/verification/config")["verification_options"]
     assert get("stats/charts/secondary-coin-market")["chart_data"]==[]
     assert get("tokens/bridged")["items"]==[] and get("tokens/bridged")["supported"] is False
-    assert get("beacon/deposits")["items"]==[] and get("beacon/deposits")["supported"] is False
+    assert get("beacon/deposits")["items"]==[] and get("beacon/deposits/count")["count"]==0
     holders=get("tokens/"+address+"/holders?limit=1")
     if holders["next_page_params"]:
         nxt=holders["next_page_params"]
@@ -68,6 +68,19 @@ def check(address, tx, sql):
             query += "&token_id="+str(nxt["token_id"])
         nxt_page=get(query)
         assert nxt_page["items"][0]["address"]["hash"] != holders["items"][0]["address"]["hash"] or nxt_page["items"][0].get("token_id") != holders["items"][0].get("token_id")
+    missing="0x"+"ee"*20
+    def filtered(query):
+        return get("advanced-filters?"+query)["items"]
+    for field in ("to_address_hashes_to_include","from_address_hashes_to_include","token_contract_address_hashes_to_include"):
+        assert not filtered(field+"="+missing)
+    assert filtered("to_address_hashes_to_include="+missing+","+address)
+    assert not filtered("from_address_hashes_to_include="+address+"&to_address_hashes_to_include="+missing+"&address_relation=and")
+    assert filtered("from_address_hashes_to_include="+address+"&to_address_hashes_to_include="+missing+"&address_relation=or")
+    tokens=filtered("token_contract_address_hashes_to_include="+erc1155)
+    assert tokens and all(t["token"]["address_hash"]==erc1155 for t in tokens)
+    coins=filtered("token_contract_address_hashes_to_include=native")
+    assert coins and all(t["record_type"]=="coin" for t in coins)
+    assert not filtered("token_contract_address_hashes_to_include=native&from_address_hashes_to_exclude="+address)
     filters=get("advanced-filters?limit=1")
     if filters["next_page_params"]:
         nxt=filters["next_page_params"]
@@ -108,7 +121,8 @@ def check(address, tx, sql):
     assert get("key")["message"]=="OK"
     assert get("optimism/batches")["items"]==[]
     assert get("proxy/account-abstraction/status")["enabled"]
-    assert get("validators/stability")["items"]==[]
+    validators=get("validators/stability")["items"]
+    assert len(validators)==1 and validators[0]["address"]["hash"]==address and validators[0]["blocks_validated_count"]==16
     req=Request(api+"/api/v2/tokens/batch", json.dumps({"address_hashes":[address]}).encode(), {"Content-Type":"application/json"})
     assert json.load(urlopen(req))[0]["address_hash"]==address
     with urlopen(api+"/api/v1/search?q="+address) as res:

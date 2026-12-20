@@ -122,7 +122,9 @@ try:
     items = call(urls["api"]+"addresses/"+recipient+"/balances")["items"]
     assert any(i["contract"] == address and i["value"] == "7" for i in items)
     if os.getenv("TEST_CHANNELS")=="true":
-        sp.run(["node","tests/channels.mjs",urls["api"],node,account,recipient],check=True,timeout=25)
+        other=f"127.0.0.1:{port()}"
+        children.append(sp.Popen(["target/debug/chainloom","run","--mode","api","--bind",other],env=env))
+        sp.run(["node","tests/channels.mjs",urls["api"],node,account,recipient,"http://"+other+"/api/v1/"],check=True,timeout=25)
     print("PASS: Anvil deployment, balanceOf, internal call and verified ABI")
 finally:
     for proc in reversed(children):

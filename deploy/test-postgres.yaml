@@ -1,0 +1,12 @@
+# Standalone, never overlays the production bind mount.
+name: chainloom-tests
+services:
+  postgres:
+    image: postgres:17
+    environment:
+      POSTGRES_USER: chainloom
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set test password}
+    ports: ["127.0.0.1:${CHAINLOOM_PG_PORT:-55467}:5432"]
+    volumes: ["test_pg:/var/lib/postgresql/data"]
+volumes:
+  test_pg:
