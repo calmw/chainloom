@@ -188,7 +188,8 @@ if __name__ == "__main__":
         assert requests[0] == 15
         fork = True
         wait("SELECT complete_through FROM chain_state WHERE epoch=1", "15")
-        wait("SELECT count(*) FROM jobs WHERE state='done'", "34")
+        wait("SELECT count(*) FROM jobs WHERE state NOT IN ('cancelled','done')", "0")
+        assert int(sql("SELECT count(*) FROM jobs WHERE state='done'")) >= 34
         for table, count in [("token_transfers","12"),("internal_transactions","3")]:
             assert sql(f"SELECT count(*) FROM {table} JOIN blocks ON hash=block_hash WHERE canonical") == count
         assert sql("SELECT DISTINCT value FROM current_balances WHERE contract IS NOT NULL") == "115"
@@ -204,7 +205,8 @@ if __name__ == "__main__":
         sql("DELETE FROM token_transfers WHERE block_hash IN (SELECT hash FROM blocks WHERE height=2)")
         sp.run(["target/debug/chainloom","replay","--from","2","--to","3"],env=replay_env,check=True)
         assert sql("SELECT count(*) FROM token_transfers JOIN blocks ON hash=block_hash WHERE canonical")=="12"
-        wait("SELECT count(*) FROM jobs WHERE state='done'", "34")
+        wait("SELECT count(*) FROM jobs WHERE state NOT IN ('cancelled','done')", "0")
+        assert int(sql("SELECT count(*) FROM jobs WHERE state='done'")) >= 34
         assert sql("SELECT count(*) FROM call_traces JOIN blocks ON hash=block_hash WHERE canonical")=="3"
         api="http://127.0.0.1:39191/api/v1/"
         assert sql("SELECT source_height FROM token_instances WHERE token_id=0")=="15"

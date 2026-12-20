@@ -5,7 +5,7 @@ WITH recent AS (
  JOIN canonical_transactions c ON c.block_hash=b.hash
  JOIN transactions t USING(tx_hash)
  JOIN receipts r USING(block_hash,tx_index)
- WHERE b.canonical AND t.to_address IS NOT NULL AND b.timestamp>=now()-$1::interval
+ WHERE b.canonical AND EXISTS(SELECT FROM current_contract_codes code WHERE code.address=t.to_address) AND b.timestamp>=now()-$1::interval
  GROUP BY t.to_address
 )
 SELECT jsonb_build_object(
