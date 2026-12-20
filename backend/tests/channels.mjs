@@ -16,7 +16,7 @@ peer.onmessage=({data})=>{
  }
 };
 const send = (...args) => ws.send(JSON.stringify(args));
-const timer = setTimeout(() => { console.error('Phoenix channel timeout');process.exit(1); }, 18000);
+const timer = setTimeout(() => { console.error('Phoenix channel timeout', {block, balance, peerBalance, ws:ws.readyState, peer:peer.readyState});process.exit(1); }, 18000);
 let block=false, balance=false;
 ws.onopen = () => send('1','1','blocks:new_block','phx_join',{});
 ws.onmessage = async ({data}) => {

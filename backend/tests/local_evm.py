@@ -121,9 +121,21 @@ try:
     assert row["transfers"][0]["amount"] == "7"
     items = call(urls["api"]+"addresses/"+recipient+"/balances")["items"]
     assert any(i["contract"] == address and i["value"] == "7" for i in items)
+    changes = call(urls["api"].replace("/v1/", "/v2/")+"transactions/"+tx+"/state-changes")
+    balances = {item["address"]["hash"].lower(): (item["balance_before"], item["balance_after"])
+                for item in changes["items"] if item["type"] == "token"}
+    assert balances == {account.lower(): ("100", "93"), recipient.lower(): ("0", "7")}, changes
     if os.getenv("TEST_CHANNELS")=="true":
         other=f"127.0.0.1:{port()}"
         children.append(sp.Popen(["target/debug/chainloom","run","--mode","api","--bind",other],env=env))
+        for _ in range(100):
+            try:
+                call("http://"+other+"/api/v2/transactions/"+tx)
+                break
+            except OSError:
+                time.sleep(0.1)
+        else:
+            raise TimeoutError("second API did not become ready")
         sp.run(["node","tests/channels.mjs",urls["api"],node,account,recipient,"http://"+other+"/api/v1/"],check=True,timeout=25)
     print("PASS: Anvil deployment, balanceOf, internal call and verified ABI")
 finally:
