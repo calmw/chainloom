@@ -91,20 +91,9 @@ pub async fn handler(
         None
     };
     let mut data = if csv {
-        crate::csv::load(
-            q.0.pool(),
-            path.trim_end_matches('/'),
-            &params,
-        )
-        .await?
+        crate::csv::load(q.0.pool(), path.trim_end_matches('/'), &params).await?
     } else {
-        get(
-            q.0.pool(),
-            path.trim_end_matches('/'),
-            &params,
-            csv,
-        )
-        .await?
+        get(q.0.pool(), path.trim_end_matches('/'), &params, csv).await?
     };
     if let ["transactions", hash, tail @ ..] = path.split('/').collect::<Vec<_>>().as_slice()
         && *hash != "stats"
@@ -136,7 +125,12 @@ pub async fn handler(
             }
         }
     }
-    match path.trim_end_matches('/').split('/').collect::<Vec<_>>().as_slice() {
+    match path
+        .trim_end_matches('/')
+        .split('/')
+        .collect::<Vec<_>>()
+        .as_slice()
+    {
         ["addresses", _] => crate::proxy::enrich_address(q.0.pool(), &mut data).await,
         ["smart-contracts", _] => crate::proxy::enrich_contract(q.0.pool(), &mut data).await,
         ["transactions", hash] if *hash != "stats" => {
@@ -341,7 +335,7 @@ pub async fn get(p: &PgPool, path: &str, params: &Params, csv: bool) -> Result<V
         }
         ["stats", "charts", "secondary-coin-market"] => {
             let rows: Vec<V> = sqlx::query_scalar(
-                "SELECT jsonb_build_object('date',day::text,'closing_price',closing_price::text,'market_cap',market_cap::text) FROM native_market_history ORDER BY day",
+                "SELECT jsonb_build_object('date',day::text,'closing_price',closing_price::text,'market_cap',market_cap::text) FROM secondary_market_history ORDER BY day",
             )
             .fetch_all(p)
             .await
@@ -524,7 +518,7 @@ pub async fn get(p: &PgPool, path: &str, params: &Params, csv: bool) -> Result<V
                 let after = rpc_after
                     .or_else(|| snapshot.map(|(value, _)| value))
                     .and_then(|v| v.parse::<i128>().ok())
-                    .unwrap_or_else(|| if change >= 0 { change } else { 0 });
+                    .unwrap_or(change.max(0));
                 let before = after - change;
                 item["balance_after"] = json!(after.max(0).to_string());
                 item["balance_before"] = json!(before.max(0).to_string());
@@ -930,8 +924,8 @@ pub async fn get(p: &PgPool, path: &str, params: &Params, csv: bool) -> Result<V
 }
 
 async fn compiler_versions() -> Vec<String> {
-    static CACHE: std::sync::OnceLock<tokio::sync::Mutex<Option<(std::time::Instant, Vec<String>)>>> =
-        std::sync::OnceLock::new();
+    type VersionCache = tokio::sync::Mutex<Option<(std::time::Instant, Vec<String>)>>;
+    static CACHE: std::sync::OnceLock<VersionCache> = std::sync::OnceLock::new();
     let cache = CACHE.get_or_init(|| tokio::sync::Mutex::new(None));
     {
         let guard = cache.lock().await;
@@ -958,23 +952,24 @@ async fn fetch_compiler_versions() -> Result<Vec<String>, ()> {
         .redirect(reqwest::redirect::Policy::none())
         .build()
         .map_err(|_| ())?;
-    if let (Ok(url), Ok(token)) = (std::env::var("VERIFIER_URL"), std::env::var("VERIFIER_TOKEN")) {
-        if let Ok(response) = client
-            .get(format!("{}/api/v1/versions", url.trim_end_matches('/')))
-            .bearer_auth(token)
-            .send()
-            .await
-            && response.status().is_success()
-            && let Ok(body) = response.json::<V>().await
-            && let Some(items) = body["solidity"].as_array()
-        {
-            let versions = items
-                .iter()
-                .filter_map(|v| v.as_str().map(str::to_owned))
-                .collect::<Vec<_>>();
-            if !versions.is_empty() {
-                return Ok(versions);
-            }
+    if let (Ok(url), Ok(token)) = (
+        std::env::var("VERIFIER_URL"),
+        std::env::var("VERIFIER_TOKEN"),
+    ) && let Ok(response) = client
+        .get(format!("{}/api/v1/versions", url.trim_end_matches('/')))
+        .bearer_auth(token)
+        .send()
+        .await
+        && response.status().is_success()
+        && let Ok(body) = response.json::<V>().await
+        && let Some(items) = body["solidity"].as_array()
+    {
+        let versions = items
+            .iter()
+            .filter_map(|v| v.as_str().map(str::to_owned))
+            .collect::<Vec<_>>();
+        if !versions.is_empty() {
+            return Ok(versions);
         }
     }
     let body: V = client
@@ -1006,6 +1001,8 @@ async fn fetch_compiler_versions() -> Result<Vec<String>, ()> {
     }
 }
 
+type DepositRow = (i64, i32, Vec<u8>, Vec<u8>, Vec<u8>);
+
 async fn beacon_deposits(
     p: &PgPool,
     height: Option<i64>,
@@ -1021,7 +1018,7 @@ async fn beacon_deposits(
             .map_err(db)?;
         return Ok(json!({"count": count}));
     }
-    let rows: Vec<(i64, i32, Vec<u8>, Vec<u8>, Vec<u8>)> = sqlx::query_as(
+    let rows: Vec<DepositRow> = sqlx::query_as(
         "SELECT height, log_index, data, from_address, tx_hash FROM beacon_deposit_logs WHERE ($1::bigint IS NULL OR height=$1) AND ($2::bytea IS NULL OR block_hash=$2) ORDER BY height DESC, log_index DESC LIMIT $3 OFFSET $4",
     )
     .bind(height)
@@ -1031,7 +1028,10 @@ async fn beacon_deposits(
     .fetch_all(p)
     .await
     .map_err(db)?;
-    let items = rows.into_iter().filter_map(decode_deposit).collect::<Vec<_>>();
+    let items = rows
+        .into_iter()
+        .filter_map(decode_deposit)
+        .collect::<Vec<_>>();
     Ok(json!({"items": items, "next_page_params": null}))
 }
 
@@ -1041,7 +1041,7 @@ async fn beacon_deposits_for(
     limit: i64,
     offset: i64,
 ) -> Result<V, StatusCode> {
-    let rows: Vec<(i64, i32, Vec<u8>, Vec<u8>, Vec<u8>)> = sqlx::query_as(
+    let rows: Vec<DepositRow> = sqlx::query_as(
         "SELECT height, log_index, data, from_address, tx_hash FROM beacon_deposit_logs WHERE from_address=$1 ORDER BY height DESC, log_index DESC LIMIT $2 OFFSET $3",
     )
     .bind(address.ok_or(INVALID)?)
@@ -1050,16 +1050,25 @@ async fn beacon_deposits_for(
     .fetch_all(p)
     .await
     .map_err(db)?;
-    let items = rows.into_iter().filter_map(decode_deposit).collect::<Vec<_>>();
+    let items = rows
+        .into_iter()
+        .filter_map(decode_deposit)
+        .collect::<Vec<_>>();
     Ok(json!({"items": items, "next_page_params": null}))
 }
 
-fn decode_deposit(row: (i64, i32, Vec<u8>, Vec<u8>, Vec<u8>)) -> Option<V> {
+fn decode_deposit(row: DepositRow) -> Option<V> {
     let (height, index, data, from, tx) = row;
     let field = |slot: usize| -> Option<String> {
         let start = slot * 32;
-        let offset = usize::try_from(u64::from_be_bytes(data.get(start + 24..start + 32)?.try_into().ok()?)).ok()?;
-        let len = usize::try_from(u64::from_be_bytes(data.get(offset + 24..offset + 32)?.try_into().ok()?)).ok()?;
+        let offset = usize::try_from(u64::from_be_bytes(
+            data.get(start + 24..start + 32)?.try_into().ok()?,
+        ))
+        .ok()?;
+        let len = usize::try_from(u64::from_be_bytes(
+            data.get(offset + 24..offset + 32)?.try_into().ok()?,
+        ))
+        .ok()?;
         let bytes = data.get(offset + 32..offset + 32 + len)?;
         Some(format!("0x{}", hex::encode(bytes)))
     };
@@ -1126,17 +1135,22 @@ async fn method_names(p: &PgPool) -> Result<HashMap<String, String>, StatusCode>
         ("0x1fad948c".into(), "handleOps".into()),
         ("0x765e827f".into(), "handleOps".into()),
     ]);
-    let abis: Vec<V> = sqlx::query_scalar("SELECT abi FROM current_verifications WHERE abi IS NOT NULL")
-        .fetch_all(p)
-        .await
-        .map_err(db)?;
+    let abis: Vec<V> =
+        sqlx::query_scalar("SELECT abi FROM current_verifications WHERE abi IS NOT NULL")
+            .fetch_all(p)
+            .await
+            .map_err(db)?;
     for abi in abis {
-        let Some(items) = abi.as_array() else { continue };
+        let Some(items) = abi.as_array() else {
+            continue;
+        };
         for item in items {
             if item["type"] != "function" {
                 continue;
             }
-            let Some(name) = item["name"].as_str() else { continue };
+            let Some(name) = item["name"].as_str() else {
+                continue;
+            };
             let types = item["inputs"]
                 .as_array()
                 .map(|inputs| {

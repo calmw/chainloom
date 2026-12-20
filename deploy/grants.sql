@@ -53,3 +53,4 @@ GRANT USAGE ON SEQUENCE chain_events_id_seq TO chainloom_indexer,chainloom_worke
 GRANT SELECT, INSERT, UPDATE ON positive_slots TO chainloom_worker,chainloom_indexer;
 GRANT SELECT ON internal_transactions TO chainloom_indexer;
 GRANT SELECT ON balance_snapshots TO chainloom_indexer;
+GRANT SELECT ON secondary_market_history TO chainloom_api;
