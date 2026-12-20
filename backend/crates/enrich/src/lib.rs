@@ -121,6 +121,8 @@ async fn process_job(
     )
     .await;
     let mut tx = pool.begin().await?;
+    // Concurrent workers share this lock. A rewind acquires it exclusively before cancelling jobs.
+    sqlx::query("SELECT pg_advisory_xact_lock_shared(220022,1)").execute(&mut *tx).await?;
     let current: i64 = sqlx::query_scalar("SELECT epoch FROM chain_state")
         .fetch_one(&mut *tx)
         .await?;

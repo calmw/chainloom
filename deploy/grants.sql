@@ -50,3 +50,5 @@ GRANT SELECT,INSERT,UPDATE,DELETE ON address_current_balances,token_current_bala
  nft_current_owners,token_holder_counts,address_statistics TO chainloom_indexer,chainloom_worker;
 GRANT SELECT,INSERT ON chain_events TO chainloom_indexer,chainloom_worker;
 GRANT USAGE ON SEQUENCE chain_events_id_seq TO chainloom_indexer,chainloom_worker;
+GRANT SELECT, INSERT, UPDATE ON positive_slots TO chainloom_worker,chainloom_indexer;
+GRANT SELECT ON internal_transactions TO chainloom_indexer;
