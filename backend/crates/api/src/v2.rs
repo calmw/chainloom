@@ -14,6 +14,9 @@ pub type Params = HashMap<String, String>;
 pub type ErrCode = StatusCode;
 const INVALID: StatusCode = StatusCode::UNPROCESSABLE_ENTITY;
 const MISS: StatusCode = StatusCode::NOT_FOUND;
+pub fn invalid() -> StatusCode {
+    INVALID
+}
 pub fn db(e: sqlx::Error) -> StatusCode {
     eprintln!("explorer query: {e}");
     StatusCode::SERVICE_UNAVAILABLE
@@ -87,13 +90,22 @@ pub async fn handler(
     } else {
         None
     };
-    let mut data = get(
-        q.0.pool(),
-        path.trim_end_matches("/csv").trim_end_matches('/'),
-        &params,
-        csv,
-    )
-    .await?;
+    let mut data = if csv {
+        crate::csv::load(
+            q.0.pool(),
+            path.trim_end_matches('/'),
+            &params,
+        )
+        .await?
+    } else {
+        get(
+            q.0.pool(),
+            path.trim_end_matches('/'),
+            &params,
+            csv,
+        )
+        .await?
+    };
     if let ["transactions", hash, tail @ ..] = path.split('/').collect::<Vec<_>>().as_slice()
         && *hash != "stats"
         && (tail.is_empty() || tail == ["logs"])
@@ -133,60 +145,18 @@ pub async fn handler(
         _ => {}
     }
     if csv {
-        let data = filter_period(data, &params);
+        let body = crate::csv::body(&path, &data);
         let wants_json = headers
             .get(axum::http::header::ACCEPT)
             .and_then(|v| v.to_str().ok())
             .is_some_and(|v| v.contains("application/json"));
         if wants_json {
-            let id = crate::services::store_csv(csv_body(&data));
+            let id = crate::services::store_csv(body);
             return Ok((StatusCode::ACCEPTED, Json(json!({"request_id": id}))).into_response());
         }
-        return Ok(export(&data));
+        return Ok(export_csv(body));
     }
     Ok(Json(data).into_response())
-}
-fn filter_period(mut data: V, params: &Params) -> V {
-    let from = params.get("from_period").map(String::as_str).unwrap_or("");
-    let to = params.get("to_period").map(String::as_str).unwrap_or("");
-    if from.is_empty() && to.is_empty() {
-        return data;
-    }
-    if let Some(items) = data["items"].as_array_mut() {
-        items.retain(|item| {
-            let stamp = item["timestamp"].as_str().unwrap_or("");
-            (from.is_empty() || stamp >= from) && (to.is_empty() || stamp <= to)
-        });
-    }
-    data
-}
-fn csv_body(data: &V) -> String {
-    let rows = data["items"].as_array().cloned().unwrap_or_default();
-    let mut out = String::new();
-    if let Some(keys) = rows.first().and_then(V::as_object) {
-        out.push_str(&keys.keys().cloned().collect::<Vec<_>>().join(","));
-        out.push_str("\r\n");
-        for row in &rows {
-            let fields = keys
-                .keys()
-                .map(|k| {
-                    let v = &row[k];
-                    let mut s = v["hash"]
-                        .as_str()
-                        .or(v.as_str())
-                        .map(str::to_owned)
-                        .unwrap_or_else(|| v.to_string());
-                    if s.trim_start().starts_with(['=', '+', '-', '@']) {
-                        s.insert(0, '\'');
-                    }
-                    format!("\"{}\"", s.replace('"', "\"\""))
-                })
-                .collect::<Vec<_>>();
-            out.push_str(&fields.join(","));
-            out.push_str("\r\n");
-        }
-    }
-    out
 }
 fn decoded_input(value: &V, raw: &V) -> Option<V> {
     let [candidate] = value["candidates"].as_array()?.as_slice() else {
@@ -197,8 +167,7 @@ fn decoded_input(value: &V, raw: &V) -> Option<V> {
     "source":value["source"],"method_id":raw.as_str()?.get(2..10)?}),
     )
 }
-fn export(data: &V) -> Response {
-    let out = csv_body(data);
+fn export_csv(out: String) -> Response {
     (
         [
             ("content-type", "text/csv; charset=utf-8"),

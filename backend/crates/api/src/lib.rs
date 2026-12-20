@@ -6,6 +6,7 @@ use tower_http::trace::TraceLayer;
 mod account;
 mod channels;
 mod compat;
+mod csv;
 mod extra;
 mod proxy;
 mod read;
