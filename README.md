@@ -2,7 +2,7 @@
 
 用 Rust、Axum、Alloy 和 SQLx 实现的单链 EVM 区块浏览器。索引器优先追到链头，同时从新到旧补齐历史。前端沿用仓库内的 Blockscout Next.js 工程。
 
-**当前可用**　首页、区块、交易、地址、代币、搜索、高级筛选和热门合约所需的 REST v2 查询，按链上位置翻页的转账与日志，Phoenix 实时推送，Stats 前端图表，本地账户登录，以及经 API 转发的 Solidity 源码验证。接口为部分兼容，部署前请查阅[接口范围和已知限制](docs/15-前端联调与接口兼容.md)。升级已有数据库时执行迁移 0018，并重新运行 deploy/grants.sql。
+**当前可用**　首页、区块、交易、地址、代币、搜索、高级筛选和热门合约所需的 REST v2 查询，按链上位置翻页的转账与日志，Phoenix 实时推送，Stats 前端图表，本地账户登录，以及经 API 转发的 Solidity 源码验证。接口为部分兼容，部署前请查阅[接口范围和已知限制](docs/15-前端联调与接口兼容.md)。升级已有数据库时执行迁移 0021，并重新运行 deploy/grants.sql。
 
 [数据库性能与复测](docs/16-大数据量数据库与接口性能方案.md) · [Swagger 核对与补全范围](docs/17-官方接口核对与补全范围.md)
 
@@ -38,7 +38,7 @@ curl -fsS http://localhost:8080/index-status
 curl -fsS http://localhost:8080/api/v2/main-page/blocks
 ```
 
-打开 [Chainloom 首页](http://localhost:3000)。migrate 与 roles 顺序退出且状态为 0 属于正常现象。停止时用 docker compose down 保留数据卷。只需后端时从 COMPOSE_FILE 去掉最后一项并从构建命令去掉 frontend。默认端口仅绑定本机。
+打开 [Chainloom 首页](http://localhost:3000)。migrate 与 roles 顺序退出且状态为 0 属于正常现象。停止时用 docker compose down 保留数据卷。只需后端时从 COMPOSE_FILE 去掉最后一项并从构建命令去掉 frontend。默认端口仅绑定本机。本机数据库地址、库名和各服务账号见[本机数据库账号](docs/11-目录与服务部署.md#本机数据库账号)。
 
 ## 服务与数据流
 
