@@ -6,7 +6,7 @@
 
 **当前可用**　首页、区块、交易、地址、代币、搜索、高级筛选和热门合约所需的 REST v2 查询，按链上位置翻页的转账与日志，Phoenix 实时推送，Stats 前端图表，本地账户登录，以及合约验证（Solidity 编译、Vyper、Sourcify 匹配、Stylus 运行时与代理实现继承，经独立 Verifier 进程）。接口为部分兼容，部署前请查阅[接口范围和已知限制](docs/15-前端联调与接口兼容.md)。升级已有数据库时执行迁移到 0037，并重新运行 deploy/grants.sql。API 在 `/metrics` 提供内网 Prometheus 指标；可叠加 `deploy/monitoring.yaml` 接 Prometheus / Grafana。
 
-[State Changes 配置与回归](docs/21-State%20Changes%20性能实测.md) · [数据库性能与复测](docs/16-大数据量数据库与接口性能方案.md) · [Swagger 核对与补全范围](docs/17-官方接口核对与补全范围.md)
+[State Changes 配置与回归](docs/21-State-Changes.md) · [数据库性能与复测](docs/16-大数据量数据库与接口性能方案.md) · [Swagger 核对与补全范围](docs/17-官方接口核对与补全范围.md)
 
 [快速部署](#local-start) · [运行配置](docs/20-运行配置.md) · [部署说明](docs/11-目录与服务部署.md) · [索引与重组](docs/08-双路同步与链重组.md) · [资产与调用解码](docs/14-代币索引与调用解码.md) · [文档导航](docs/文档导航.md)
 
