@@ -19,12 +19,7 @@ pub fn router(pool: PgPool) -> Router {
         .route("/api/v1/pages/main", get(main_page))
         .route("/api/v1/pages/transactions", get(tx_page))
         .route("/api/v1/pages/contracts", get(contract_page))
-        .layer(
-            tower_http::cors::CorsLayer::new()
-                .allow_origin(tower_http::cors::Any)
-                .allow_methods([axum::http::Method::GET])
-                .allow_headers(tower_http::cors::Any),
-        )
+        .layer(chainloom_http::cors_layer(&[axum::http::Method::GET]))
         .with_state(pool)
 }
 

@@ -1,0 +1,10 @@
+[package]
+name = "chainloom-http"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+axum.workspace = true
+http = "1"
+tower-http = { workspace = true, features = ["cors"] }

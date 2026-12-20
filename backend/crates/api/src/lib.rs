@@ -132,18 +132,13 @@ pub fn router(queries: Option<Queries>) -> Router {
             epoch_headers,
         ))
         .layer(axum::Extension(bus))
-        .layer(
-            tower_http::cors::CorsLayer::new()
-                .allow_origin(tower_http::cors::Any)
-                .allow_methods([
-                    axum::http::Method::GET,
-                    axum::http::Method::POST,
-                    axum::http::Method::PUT,
-                    axum::http::Method::DELETE,
-                    axum::http::Method::PATCH,
-                ])
-                .allow_headers(tower_http::cors::Any),
-        )
+        .layer(chainloom_http::cors_layer(&[
+            axum::http::Method::GET,
+            axum::http::Method::POST,
+            axum::http::Method::PUT,
+            axum::http::Method::DELETE,
+            axum::http::Method::PATCH,
+        ]))
         .with_state(queries)
         .layer(axum::middleware::from_fn(metrics::track))
         .layer(TraceLayer::new_for_http())

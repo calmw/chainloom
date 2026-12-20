@@ -27,6 +27,7 @@ chainloom-rpc = { path = "crates/rpc" }
 chainloom-indexer = { path = "crates/indexer" }
 chainloom-store = { path = "crates/store" }
 chainloom-query = { path = "crates/query" }
+chainloom-http = { path = "crates/http" }
 chainloom-api = { path = "crates/api" }
 chainloom-enrich = { path = "crates/enrich" }
 chainloom-integrations = { path = "crates/integrations" }

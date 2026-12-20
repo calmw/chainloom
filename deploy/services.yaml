@@ -76,6 +76,7 @@ services:
       VERIFIER_URL: http://verifier:8080
       VERIFIER_TOKEN: ${VERIFIER_TOKEN:-}
       SOURCIFY_SERVER_URL: ${SOURCIFY_SERVER_URL:-https://sourcify.dev/server}
+      CORS_ALLOW_ORIGINS: ${CORS_ALLOW_ORIGINS:-}
       READ_DATABASE_URL: postgres://chainloom_api:${API_PASSWORD}@postgres/chainloom
     ports: ["127.0.0.1:8080:8080"]
   indexer:
@@ -164,6 +165,7 @@ services:
     command: [run, --mode, stats, --bind, "0.0.0.0:8080"]
     ports: ["127.0.0.1:8081:8080"]
     environment:
+      CORS_ALLOW_ORIGINS: ${CORS_ALLOW_ORIGINS:-}
       READ_DATABASE_URL: postgres://chainloom_stats:${STATS_PASSWORD}@postgres/chainloom
   verifier:
     <<: *service

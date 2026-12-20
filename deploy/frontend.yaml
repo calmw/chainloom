@@ -1,12 +1,10 @@
-# The Next.js server proxy and browser both use localhost:8080 for the API.
-# Stats is a separate container. The browser uses localhost:8081; the proxy uses stats:8080.
+# Next.js runs on the default Compose network (same as api, stats, postgres).
+# Browser: APP_HOST:APP_PORT (default localhost:3000), API :8080, Stats :8081.
+# Server-side dev proxy rewrites Stats to STATS_INTERNAL_URL (http://stats:8080).
 services:
-  api:
-    ports: ["127.0.0.1:3000:3000"]
   frontend:
     build:
       context: ./frontend
-    network_mode: service:api
     env_file: ./deploy/frontend.env
     environment:
       NEXT_PUBLIC_APP_PROTOCOL: ${APP_PROTOCOL:-http}
@@ -32,31 +30,9 @@ services:
       NEXT_PUBLIC_TRANSACTION_INTERPRETATION_PROVIDER: ${NEXT_PUBLIC_TRANSACTION_INTERPRETATION_PROVIDER:-blockscout}
       NEXT_PUBLIC_HAS_USER_OPS: ${NEXT_PUBLIC_HAS_USER_OPS:-false}
       NEXT_PUBLIC_HAS_BEACON_CHAIN: ${NEXT_PUBLIC_HAS_BEACON_CHAIN:-false}
-      NEXT_PUBLIC_BEACON_CHAIN_WITHDRAWALS_ONLY: ${NEXT_PUBLIC_BEACON_CHAIN_WITHDRAWALS_ONLY:-false}
       NEXT_PUBLIC_RE_CAPTCHA_APP_SITE_KEY: ${NEXT_PUBLIC_RE_CAPTCHA_APP_SITE_KEY:-}
       HOSTNAME: 0.0.0.0
-    depends_on:
-      api: {condition: service_started}
-      stats-bridge: {condition: service_started}
-    restart: unless-stopped
-  # Frontend shares the API network namespace. The browser-facing Stats port
-  # localhost:8081 is published on the Stats container, not inside that namespace.
-  stats-bridge:
-    image: node:22-alpine
-    network_mode: service:api
-    command:
-      - node
-      - -e
-      - |
-        const net = require('net');
-        net.createServer((client) => {
-          const upstream = net.connect(8080, 'stats');
-          const close = () => { client.destroy(); upstream.destroy(); };
-          client.pipe(upstream);
-          upstream.pipe(client);
-          client.on('error', close);
-          upstream.on('error', close);
-        }).listen(8081, '0.0.0.0');
+    ports: ["127.0.0.1:3000:3000"]
     depends_on:
       api: {condition: service_started}
       stats: {condition: service_started}
