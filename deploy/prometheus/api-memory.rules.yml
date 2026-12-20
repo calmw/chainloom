@@ -1,0 +1,31 @@
+groups:
+  - name: chainloom-api-memory
+    rules:
+      - alert: ChainloomCacheWritesPaused
+        expr: chainloom_cache_admission_paused == 1
+        for: 1m
+        labels: {severity: warning}
+        annotations:
+          summary: "{{ $labels.instance }} 内存保护持续暂停缓存写入"
+      - alert: ChainloomMemorySampleMissing
+        expr: chainloom_memory_sample_available == 0
+        for: 2m
+        labels: {severity: warning}
+        annotations:
+          summary: "{{ $labels.instance }} 无法确定内存占用或预算"
+      - alert: ChainloomHeavyOverload
+        expr: rate(chainloom_heavy_rejected_total[5m]) > 1
+        for: 2m
+        labels: {severity: warning}
+        annotations:
+          summary: "{{ $labels.instance }} 重查询持续限流"
+      - alert: ChainloomCacheChurn
+        expr: |
+          (sum without(reason) (rate(chainloom_cache_removals_total{reason="size"}[5m])) > 1)
+          and
+          (sum without(result) (rate(chainloom_cache_requests_total{result="hit"}[5m]))
+          / sum without(result) (rate(chainloom_cache_requests_total{result=~"hit|miss"}[5m])) < 0.3)
+        for: 5m
+        labels: {severity: warning}
+        annotations:
+          summary: "{{ $labels.instance }} 的 {{ $labels.cache }} 缓存频繁淘汰且命中率低"
