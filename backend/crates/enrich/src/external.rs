@@ -231,7 +231,9 @@ impl Sources {
     }
 }
 
-fn deposit_parts(data: &[u8]) -> Option<(Vec<u8>, Vec<u8>, i64, Vec<u8>)> {
+type DepositParts = (Vec<u8>, Vec<u8>, i64, Vec<u8>);
+
+fn deposit_parts(data: &[u8]) -> Option<DepositParts> {
     let field = |slot: usize| -> Option<Vec<u8>> {
         let start = slot * 32;
         let offset = usize::try_from(u64::from_be_bytes(

@@ -21,10 +21,8 @@ pub async fn lookup(p: &PgPool, route: &[&str], params: &Params) -> Result<Optio
     let _ = params;
     Ok(Some(match route {
         ["key"] => json!({"message":"OK"}),
-        ["openapi"] => return Ok(crate::standard::lookup(p, route, params).await?),
-        ["utils", "decode-calldata"] => {
-            return Ok(crate::standard::lookup(p, route, params).await?)
-        }
+        ["openapi"] => return crate::standard::lookup(p, route, params).await,
+        ["utils", "decode-calldata"] => return crate::standard::lookup(p, route, params).await,
         ["config", "public-metrics"] => json!({"update_period_hours":24}),
         ["config", "db-background-migrations"] => json!({"migrations":[]}),
         ["config", "celo"] => json!({"l2_migration_block":null}),

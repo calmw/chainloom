@@ -18,6 +18,19 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
+type InternalTraceRow = (
+    i32,
+    String,
+    Option<Vec<u8>>,
+    Option<Vec<u8>>,
+    String,
+    Option<String>,
+    Option<Vec<u8>>,
+    Option<Vec<u8>>,
+    Option<String>,
+    Vec<i32>,
+);
+
 static LIMITS: OnceLock<Mutex<HashMap<String, (Instant, u32)>>> = OnceLock::new();
 static SECRET: OnceLock<Vec<u8>> = OnceLock::new();
 
@@ -444,7 +457,7 @@ pub async fn raw_trace(p: &PgPool, hash: &str) -> Result<V, StatusCode> {
         flatten_trace(&root, hash, height, &block, index, &[], &mut out);
         return Ok(V::Array(out));
     }
-    let internals: Vec<(i32, String, Option<Vec<u8>>, Option<Vec<u8>>, String, Option<String>, Option<Vec<u8>>, Option<Vec<u8>>, Option<String>, Vec<i32>)> = sqlx::query_as(
+    let internals: Vec<InternalTraceRow> = sqlx::query_as(
         "SELECT trace_index, kind, from_address, to_address, value::text, gas_used::text, input, output, error, trace_path FROM explorer_internal WHERE tx_hash=$1 ORDER BY trace_index",
     )
     .bind(&tx)
@@ -550,21 +563,7 @@ fn flatten_trace(
     }
 }
 
-fn parity_from_internal(
-    hash: &str,
-    row: (
-        i32,
-        String,
-        Option<Vec<u8>>,
-        Option<Vec<u8>>,
-        String,
-        Option<String>,
-        Option<Vec<u8>>,
-        Option<Vec<u8>>,
-        Option<String>,
-        Vec<i32>,
-    ),
-) -> V {
+fn parity_from_internal(hash: &str, row: InternalTraceRow) -> V {
     let (_, kind, from, to, value, gas, input, output, error, path) = row;
     let kind = kind.to_ascii_lowercase();
     json!({

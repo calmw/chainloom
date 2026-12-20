@@ -84,7 +84,7 @@ async fn forward(url: &str, req: &Value, allow_write: bool) -> Result<Value, Sta
     let method = req["method"]
         .as_str()
         .ok_or(StatusCode::UNPROCESSABLE_ENTITY)?;
-    if !ALLOWED.contains(&method) && !(allow_write && WRITE.contains(&method)) {
+    if !(ALLOWED.contains(&method) || allow_write && WRITE.contains(&method)) {
         return Ok(json!({
             "jsonrpc": "2.0",
             "id": req.get("id").cloned().unwrap_or(Value::Null),

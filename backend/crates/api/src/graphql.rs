@@ -395,6 +395,7 @@ impl Root {
     ) -> async_graphql::Result<Option<Token>> {
         load_token(ctx.data::<PgPool>()?, &contract_address_hash).await
     }
+    #[allow(clippy::too_many_arguments)]
     async fn logs(
         &self,
         ctx: &Context<'_>,
@@ -474,6 +475,7 @@ impl Root {
             .map_err(|_| "database unavailable")?;
         Ok(block_connection(rows, limit, after.is_some(), backward))
     }
+    #[allow(clippy::too_many_arguments)]
     async fn token_transfers(
         &self,
         ctx: &Context<'_>,
@@ -945,6 +947,7 @@ fn cursor3(cursor: Option<&str>) -> (Option<i64>, Option<i64>, Option<i64>) {
         parts.next().and_then(|v| v.parse().ok()),
     )
 }
+#[allow(clippy::too_many_arguments)]
 async fn transfer_page(
     pool: &PgPool,
     by_tx: bool,
@@ -1078,14 +1081,6 @@ async fn load_token(pool: &PgPool, hash: &str) -> async_graphql::Result<Option<T
         holder_count: v["holder_count"].as_str().and_then(|n| n.parse().ok()),
         token_type: v["type"].as_str().map(str::to_owned),
     }))
-}
-async fn load_logs(
-    pool: &PgPool,
-    hash: &str,
-    count: Option<i32>,
-) -> async_graphql::Result<Vec<Log>> {
-    let page = log_connection(pool, hash, None, None, count, None, None).await?;
-    Ok(page.edges.into_iter().map(|edge| edge.node).collect())
 }
 async fn load_contract(pool: &PgPool, hash: &str) -> async_graphql::Result<Option<SmartContract>> {
     let row: Option<Value> = sqlx::query_scalar(

@@ -40,31 +40,37 @@ pub struct TokenQuote {
 }
 
 pub fn supports(source: &str, purpose: &str) -> bool {
-    match (source, purpose) {
+    matches!(
+        (source, purpose),
         (
             "coin_gecko",
-            "native" | "secondary" | "tokens" | "native_history" | "secondary_history"
-            | "market_cap",
-        ) => true,
-        (
+            "native"
+                | "secondary"
+                | "tokens"
+                | "native_history"
+                | "secondary_history"
+                | "market_cap"
+        ) | (
             "coin_market_cap",
-            "native" | "secondary" | "native_history" | "secondary_history" | "market_cap",
-        ) => true,
-        ("crypto_compare", "native_history" | "secondary_history") => true,
-        (
-            "crypto_rank",
-            "native" | "secondary" | "tokens" | "native_history" | "secondary_history",
-        ) => true,
-        ("defillama", "tvl") => true,
-        ("dia", "native" | "secondary" | "tokens" | "native_history" | "secondary_history") => true,
-        ("mobula", "native" | "secondary" | "tokens" | "native_history" | "secondary_history") => {
-            true
-        }
-        ("ave", "native" | "secondary" | "tokens") => true,
-        ("uniswap_twap", "native" | "secondary") => true,
-        ("custom", "native" | "secondary" | "tvl") => true,
-        _ => false,
-    }
+            "native" | "secondary" | "native_history" | "secondary_history" | "market_cap"
+        ) | ("crypto_compare", "native_history" | "secondary_history")
+            | (
+                "crypto_rank",
+                "native" | "secondary" | "tokens" | "native_history" | "secondary_history"
+            )
+            | ("defillama", "tvl")
+            | (
+                "dia",
+                "native" | "secondary" | "tokens" | "native_history" | "secondary_history"
+            )
+            | (
+                "mobula",
+                "native" | "secondary" | "tokens" | "native_history" | "secondary_history"
+            )
+            | ("ave", "native" | "secondary" | "tokens")
+            | ("uniswap_twap", "native" | "secondary")
+            | ("custom", "native" | "secondary" | "tvl")
+    )
 }
 
 pub async fn fetch_coin(
@@ -1031,7 +1037,7 @@ async fn ave_prices(client: &Client, ids: &[String]) -> Result<Value> {
 
 fn ave_row<'a>(data: &'a Value, id: &str) -> Option<&'a Value> {
     data.get("data")
-        .and_then(|d| d.get(id).or_else(|| d.get(&id.to_ascii_lowercase())))
+        .and_then(|d| d.get(id).or_else(|| d.get(id.to_ascii_lowercase())))
         .or_else(|| data.get(id))
 }
 
