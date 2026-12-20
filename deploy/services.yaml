@@ -6,6 +6,8 @@ x-service: &service
   read_only: true
   cap_drop: [ALL]
   security_opt: [no-new-privileges:true]
+  extra_hosts:
+    - "host.docker.internal:host-gateway"
   depends_on:
     roles: {condition: service_completed_successfully}
 x-node: &node

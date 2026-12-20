@@ -8,11 +8,9 @@ services:
     ports:
       - "127.0.0.1:${CHAINLOOM_PG_PORT:-55432}:5432"
     volumes:
-      - pg17:/var/lib/postgresql/data
+      - ./data/postgres:/var/lib/postgresql/data
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U chainloom -d chainloom"]
       interval: 3s
       timeout: 3s
       retries: 15
-volumes:
-  pg17:
