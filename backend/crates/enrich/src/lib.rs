@@ -80,7 +80,8 @@ pub async fn run(
         if jobs.is_empty() && workers.is_empty() {
             tokio::select! {_=stop.cancelled()=>{workers.shutdown().await; return Ok(())},_=tokio::time::sleep(Duration::from_secs(1))=>continue}
         }
-        for (id, hash, key, token, epoch, kind) in jobs {
+        for job in jobs {
+            let (_, hash, _, _, _, kind) = &job;
             ensure!(hash.len() == 32, "invalid contract job");
             let pool = pool.clone();
             let sources = sources.clone();
@@ -93,7 +94,7 @@ pub async fn run(
             workers.spawn(async move {
                 let _total = total.acquire_owned().await.ok();
                 let _kind = kind_limit.acquire_owned().await.ok();
-                process_job(&pool, &sources, &node, id, hash, key, token, epoch, kind).await
+                process_job(&pool, &sources, &node, job).await
             });
         }
         tokio::select! {
@@ -108,12 +109,7 @@ async fn process_job(
     pool: &PgPool,
     sources: &external::Sources,
     node: &AlloyProvider,
-    id: i64,
-    hash: Vec<u8>,
-    key: Vec<u8>,
-    token: String,
-    epoch: i64,
-    kind: String,
+    (id, hash, key, token, epoch, kind): Lease,
 ) -> Result<()> {
     let result = tokio::time::timeout(
         Duration::from_secs(25),
@@ -122,7 +118,9 @@ async fn process_job(
     .await;
     let mut tx = pool.begin().await?;
     // Concurrent workers share this lock. A rewind acquires it exclusively before cancelling jobs.
-    sqlx::query("SELECT pg_advisory_xact_lock_shared(220022,1)").execute(&mut *tx).await?;
+    sqlx::query("SELECT pg_advisory_xact_lock_shared(220022,1)")
+        .execute(&mut *tx)
+        .await?;
     let current: i64 = sqlx::query_scalar("SELECT epoch FROM chain_state")
         .fetch_one(&mut *tx)
         .await?;

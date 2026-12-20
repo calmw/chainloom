@@ -52,12 +52,17 @@ pub async fn enrich_operation(pool: &PgPool, item: &mut V) {
     let sender = item["sender"]["hash"]
         .as_str()
         .and_then(|h| v2::bytes(h, 20).ok());
-    let nonce = item["nonce"].as_str().unwrap_or("").trim_start_matches("0x");
-    let matched = ops.iter().enumerate().find(|(_, op)| {
-        sender.as_ref() == Some(&op.sender)
-            && nonce_eq(&op.nonce, nonce)
-    });
-    let Some((index, op)) = matched.or_else(|| ops.first().map(|op| (0, op)).filter(|_| ops.len() == 1)) else {
+    let nonce = item["nonce"]
+        .as_str()
+        .unwrap_or("")
+        .trim_start_matches("0x");
+    let matched = ops
+        .iter()
+        .enumerate()
+        .find(|(_, op)| sender.as_ref() == Some(&op.sender) && nonce_eq(&op.nonce, nonce));
+    let Some((index, op)) =
+        matched.or_else(|| ops.first().map(|op| (0, op)).filter(|_| ops.len() == 1))
+    else {
         return;
     };
     apply(item, op, index);
@@ -164,7 +169,11 @@ pub fn decode_input(input: &[u8], version: &str) -> Option<Vec<UserOp>> {
     }
     let selector = &input[..4];
     let body = &input[4..];
-    let packed = selector == HANDLE_OPS_V07 || selector == HANDLE_AGG_V07 || version.contains("0.7") || version.contains("0.8") || version.contains("0.9");
+    let packed = selector == HANDLE_OPS_V07
+        || selector == HANDLE_AGG_V07
+        || version.contains("0.7")
+        || version.contains("0.8")
+        || version.contains("0.9");
     if selector == HANDLE_OPS_V06 || selector == HANDLE_OPS_V07 {
         decode_ops(body, packed || selector == HANDLE_OPS_V07)
     } else if selector == HANDLE_AGG_V06 || selector == HANDLE_AGG_V07 {
@@ -283,7 +292,9 @@ fn uint_from(bytes: &[u8]) -> Option<String> {
         .into_iter()
         .map(|d| (b'0' + d) as char)
         .collect::<String>();
-    Some(text.trim_start_matches('0').to_owned()).filter(|s| !s.is_empty()).or(Some("0".into()))
+    Some(text.trim_start_matches('0').to_owned())
+        .filter(|s| !s.is_empty())
+        .or(Some("0".into()))
 }
 
 fn nonce_eq(decoded: &str, event_nonce: &str) -> bool {

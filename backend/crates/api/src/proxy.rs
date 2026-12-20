@@ -137,7 +137,12 @@ fn from_bytecode(code: &[u8]) -> Option<(&'static str, Vec<Vec<u8>>)> {
         return Some(("clone_with_immutable_arguments", vec![addr]));
     }
     if code.len() <= 100
-        && let Some(pos) = find(code, &[0x3d, 0x3d, 0x3d, 0x3d, 0x36, 0x3d, 0x3d, 0x37, 0x36, 0x3d, 0x73])
+        && let Some(pos) = find(
+            code,
+            &[
+                0x3d, 0x3d, 0x3d, 0x3d, 0x36, 0x3d, 0x3d, 0x37, 0x36, 0x3d, 0x73,
+            ],
+        )
         && pos + 31 <= code.len()
     {
         return Some(("minimal_proxy", vec![code[pos + 11..pos + 31].to_vec()]));
@@ -179,7 +184,9 @@ fn clone_immutable(code: &[u8]) -> Option<Vec<u8>> {
 async fn from_chain(address: &[u8], code: &[u8]) -> Option<(&'static str, Vec<Vec<u8>>)> {
     let hash = format!("0x{}", hex::encode(address));
     let hex_code = hex::encode(code);
-    if SAFE_PREFIXES.iter().any(|prefix| hex_code.starts_with(prefix))
+    if SAFE_PREFIXES
+        .iter()
+        .any(|prefix| hex_code.starts_with(prefix))
         && let Some(master) = storage_address(&hash, "0x0").await
     {
         return Some(("master_copy", vec![master]));
@@ -292,12 +299,9 @@ pub(crate) async fn rpc_token_balance(
         format!("0x70a08231{:0>64}", holder)
     };
     let tag = format!("0x{block:x}");
-    let value = rpc(
-        "eth_call",
-        json!([{"to": contract, "data": data}, tag]),
-    )
-    .await
-    .ok()?;
+    let value = rpc("eth_call", json!([{"to": contract, "data": data}, tag]))
+        .await
+        .ok()?;
     hex_quantity(&value)
 }
 
@@ -343,7 +347,14 @@ fn hex_quantity(value: &str) -> Option<String> {
                 raw.to_owned()
             })
             .ok()?;
-            Some(bytes.iter().fold(0u128, |acc, b| acc.saturating_mul(256).saturating_add(*b as u128)).to_string())
+            Some(
+                bytes
+                    .iter()
+                    .fold(0u128, |acc, b| {
+                        acc.saturating_mul(256).saturating_add(*b as u128)
+                    })
+                    .to_string(),
+            )
         })
 }
 
@@ -355,11 +366,15 @@ fn u64_word(bytes: &[u8], offset: usize) -> Option<u64> {
 }
 
 fn find(haystack: &[u8], needle: &[u8]) -> Option<usize> {
-    haystack.windows(needle.len()).position(|window| window == needle)
+    haystack
+        .windows(needle.len())
+        .position(|window| window == needle)
 }
 
-fn cache() -> &'static Mutex<HashMap<String, (Instant, Option<Detected>)>> {
-    static CACHE: OnceLock<Mutex<HashMap<String, (Instant, Option<Detected>)>>> = OnceLock::new();
+type DetectionCache = Mutex<HashMap<String, (Instant, Option<Detected>)>>;
+
+fn cache() -> &'static DetectionCache {
+    static CACHE: OnceLock<DetectionCache> = OnceLock::new();
     CACHE.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
@@ -387,7 +402,8 @@ mod tests {
         let mut code = vec![0x36, 0x3d, 0x3d, 0x37, 0x3d, 0x3d, 0x3d, 0x36, 0x3d, 0x73];
         code.extend([0x11; 20]);
         code.extend([
-            0x5a, 0xf4, 0x3d, 0x82, 0x80, 0x3e, 0x90, 0x3d, 0x91, 0x60, 0x2b, 0x57, 0xfd, 0x5b, 0xf3,
+            0x5a, 0xf4, 0x3d, 0x82, 0x80, 0x3e, 0x90, 0x3d, 0x91, 0x60, 0x2b, 0x57, 0xfd, 0x5b,
+            0xf3,
         ]);
         let (kind, implementations) = from_bytecode(&code).unwrap();
         assert_eq!(kind, "eip1167");

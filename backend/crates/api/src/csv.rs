@@ -244,8 +244,14 @@ async fn block_range(
     pool: &PgPool,
     params: &Params,
 ) -> Result<(Option<i64>, Option<i64>), v2::ErrCode> {
-    let from = period(params.get("from_period").map(String::as_str).unwrap_or(""), true);
-    let to = period(params.get("to_period").map(String::as_str).unwrap_or(""), false);
+    let from = period(
+        params.get("from_period").map(String::as_str).unwrap_or(""),
+        true,
+    );
+    let to = period(
+        params.get("to_period").map(String::as_str).unwrap_or(""),
+        false,
+    );
     let from_block = if let Some(stamp) = from {
         sqlx::query_scalar::<_, Option<i64>>(
             "SELECT min(height) FROM blocks WHERE canonical AND timestamp>=$1::timestamptz",

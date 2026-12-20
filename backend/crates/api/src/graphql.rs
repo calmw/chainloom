@@ -175,7 +175,10 @@ struct Root;
 
 #[ComplexObject]
 impl Address {
-    async fn smart_contract(&self, ctx: &Context<'_>) -> async_graphql::Result<Option<SmartContract>> {
+    async fn smart_contract(
+        &self,
+        ctx: &Context<'_>,
+    ) -> async_graphql::Result<Option<SmartContract>> {
         load_contract(ctx.data::<PgPool>()?, &self.hash).await
     }
     async fn transactions(
@@ -249,13 +252,11 @@ impl Transaction {
         .fetch_all(ctx.data::<PgPool>()?)
         .await
         .map_err(|_| "database unavailable")?;
-        Ok(internal_connection(rows.iter().map(internal_from).collect()))
+        Ok(internal_connection(
+            rows.iter().map(internal_from).collect(),
+        ))
     }
-    async fn logs(
-        &self,
-        ctx: &Context<'_>,
-        count: Option<i32>,
-    ) -> async_graphql::Result<Vec<Log>> {
+    async fn logs(&self, ctx: &Context<'_>, count: Option<i32>) -> async_graphql::Result<Vec<Log>> {
         load_logs(ctx.data::<PgPool>()?, &self.hash, count).await
     }
 }
@@ -370,10 +371,9 @@ impl Root {
                 .map(Node::Transaction));
         }
         if let Ok(value) = serde_json::from_str::<Value>(&raw) {
-            if let (Some(hash), Some(index)) = (
-                value["transaction_hash"].as_str(),
-                value["index"].as_i64(),
-            ) {
+            if let (Some(hash), Some(index)) =
+                (value["transaction_hash"].as_str(), value["index"].as_i64())
+            {
                 let row: Option<Value> = sqlx::query_scalar(
                     "SELECT item FROM explorer_internal WHERE tx_hash=$1 AND trace_index=$2",
                 )
@@ -461,7 +461,10 @@ fn transaction_from(v: &Value) -> Transaction {
 }
 fn block_from(v: &Value) -> Block {
     Block {
-        number: v["height"].as_i64().or(v["number"].as_i64()).unwrap_or_default(),
+        number: v["height"]
+            .as_i64()
+            .or(v["number"].as_i64())
+            .unwrap_or_default(),
         hash: field(v, "hash"),
         gas_used: field(v, "gas_used"),
         gas_limit: field(v, "gas_limit"),
@@ -619,7 +622,11 @@ async fn load_token(pool: &PgPool, hash: &str) -> async_graphql::Result<Option<T
         token_type: v["type"].as_str().map(str::to_owned),
     }))
 }
-async fn load_logs(pool: &PgPool, hash: &str, count: Option<i32>) -> async_graphql::Result<Vec<Log>> {
+async fn load_logs(
+    pool: &PgPool,
+    hash: &str,
+    count: Option<i32>,
+) -> async_graphql::Result<Vec<Log>> {
     let limit = count.unwrap_or(50).clamp(1, 50) as i64;
     let rows: Vec<Value> = sqlx::query_scalar(
         "SELECT item FROM explorer_logs WHERE tx_hash=$1 ORDER BY log_index LIMIT $2",
@@ -633,10 +640,16 @@ async fn load_logs(pool: &PgPool, hash: &str, count: Option<i32>) -> async_graph
         .iter()
         .map(|v| Log {
             transaction_hash: hash.to_owned(),
-            index: v["index"].as_i64().or(v["log_index"].as_i64()).unwrap_or_default(),
+            index: v["index"]
+                .as_i64()
+                .or(v["log_index"].as_i64())
+                .unwrap_or_default(),
             address_hash: field(&v["address"], "hash"),
             data: field(v, "data"),
-            first_topic: v["topics"].get(0).and_then(|t| t.as_str()).map(str::to_owned),
+            first_topic: v["topics"]
+                .get(0)
+                .and_then(|t| t.as_str())
+                .map(str::to_owned),
         })
         .collect())
 }

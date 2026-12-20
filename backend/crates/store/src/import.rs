@@ -170,7 +170,10 @@ pub async fn publish(db: &mut PgConnection, b: Bundle, lease: Option<&str>) -> R
         }
     }
     if !rows.is_empty() {
-        sqlx::query(include_str!("sql/discover_code.sql")).bind(hash).execute(&mut *db).await?;
+        sqlx::query(include_str!("sql/discover_code.sql"))
+            .bind(hash)
+            .execute(&mut *db)
+            .await?;
     }
     enrich(db, hash, epoch, events, !rows.is_empty()).await?;
     sqlx::query("SELECT publish_height($1,$2,$3)")

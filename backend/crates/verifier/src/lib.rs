@@ -174,7 +174,11 @@ async fn verify(
         .collect();
     let mut settings = json!({"optimizer":{"enabled":req.optimizer_runs.is_some(),"runs":req.optimizer_runs.unwrap_or(200)},
  "outputSelection":{"*":{"*":["abi","evm.deployedBytecode.object","evm.deployedBytecode.immutableReferences"]}}});
-    if let Some(evm) = req.evm_version.as_deref().filter(|v| !v.is_empty() && *v != "default") {
+    if let Some(evm) = req
+        .evm_version
+        .as_deref()
+        .filter(|v| !v.is_empty() && *v != "default")
+    {
         settings["evmVersion"] = json!(evm);
     }
     let input = json!({"language":"Solidity","sources":sources,"settings":settings});

@@ -81,11 +81,24 @@ pub async fn get(
             {"id":"name","type":"name","description":"Verified contract or token name"},
             {"id":"protocol","type":"protocol","description":"Token standard"}
         ]}),
-        ["tags:search"] => tag_search(p, params.get("slug").map(String::as_str).unwrap_or("")).await?,
+        ["tags:search"] => {
+            tag_search(p, params.get("slug").map(String::as_str).unwrap_or("")).await?
+        }
         ["protocols"] => protocols().await,
-        ["addresses:lookup"] => address_lookup(params.get("address").or(params.get("resolved_to")).map(String::as_str).unwrap_or("")).await?,
+        ["addresses:lookup"] => {
+            address_lookup(
+                params
+                    .get("address")
+                    .or(params.get("resolved_to"))
+                    .map(String::as_str)
+                    .unwrap_or(""),
+            )
+            .await?
+        }
         ["addresses", address] => address_domain(address).await?,
-        ["domains:lookup"] => domain_lookup(params.get("name").map(String::as_str).unwrap_or("")).await?,
+        ["domains:lookup"] => {
+            domain_lookup(params.get("name").map(String::as_str).unwrap_or("")).await?
+        }
         ["domains", name] => domain_info(name).await?,
         ["domains", name, "events"] => domain_events(p, name).await?,
         ["chains", _, "verified-addresses"] => verified(p).await?,
@@ -95,7 +108,9 @@ pub async fn get(
         ["chains", _, "pools", _] => return Err(StatusCode::NOT_FOUND),
         ["chains", _, "marketplace", "dapps"] => json!([]),
         ["chains", _, "token-info-submissions", "selectors"] => json!({"selectors":[]}),
-        ["chains", _, "token-info-submissions"] => json!({"submissions":[],"next_page_params":null}),
+        ["chains", _, "token-info-submissions"] => {
+            json!({"submissions":[],"next_page_params":null})
+        }
         _ => return Err(StatusCode::NOT_FOUND),
     };
     Ok(Json(body).into_response())
@@ -110,7 +125,8 @@ pub async fn post(
     let parts = path.trim_matches('/').split('/').collect::<Vec<_>>();
     match parts.as_slice() {
         ["solidity:visualize-contracts"] | ["solidity:visualize-storage"] => {
-            let req: Value = serde_json::from_slice(&body).map_err(|_| StatusCode::UNPROCESSABLE_ENTITY)?;
+            let req: Value =
+                serde_json::from_slice(&body).map_err(|_| StatusCode::UNPROCESSABLE_ENTITY)?;
             let svg = visualize(&req);
             Ok(Json(json!({"svg": base64(&svg), "png": ""})).into_response())
         }
@@ -262,7 +278,9 @@ async fn domain_lookup(name: &str) -> Result<Value, StatusCode> {
     if resolved.is_none() && owner(name).await?.is_none() {
         return Ok(json!({"items":[],"next_page_params":null}));
     }
-    Ok(json!({"items":[domain_json(name, resolved.as_deref().unwrap_or("")).await?],"next_page_params":null}))
+    Ok(
+        json!({"items":[domain_json(name, resolved.as_deref().unwrap_or("")).await?],"next_page_params":null}),
+    )
 }
 async fn domain_info(name: &str) -> Result<Value, StatusCode> {
     let resolved = resolve(name).await?.unwrap_or_default();
@@ -321,7 +339,9 @@ async fn reverse(address: &str) -> Result<Option<String>, StatusCode> {
     }
     let node = namehash(&format!("{}.addr.reverse", hex::encode(addr)));
     let resolver = resolver_of(&node).await?;
-    let Some(resolver) = resolver else { return Ok(None) };
+    let Some(resolver) = resolver else {
+        return Ok(None);
+    };
     let mut data = hex::decode("691f3431").unwrap();
     data.extend_from_slice(&node);
     let out = eth_call(&resolver, &data).await?;
@@ -332,7 +352,9 @@ async fn resolve(name: &str) -> Result<Option<String>, StatusCode> {
         return Ok(None);
     }
     let node = namehash(name);
-    let Some(resolver) = resolver_of(&node).await? else { return Ok(None) };
+    let Some(resolver) = resolver_of(&node).await? else {
+        return Ok(None);
+    };
     let mut data = hex::decode("3b3b57de").unwrap();
     data.extend_from_slice(&node);
     let out = eth_call(&resolver, &data).await?;
@@ -382,7 +404,11 @@ async fn eth_call_code(address: &str) -> Result<String, StatusCode> {
     rpc("eth_getCode", json!([address, "latest"])).await
 }
 async fn eth_call(to: &str, data: &[u8]) -> Result<Vec<u8>, StatusCode> {
-    let result = rpc("eth_call", json!([{"to": to, "data": format!("0x{}", hex::encode(data))}, "latest"])).await?;
+    let result = rpc(
+        "eth_call",
+        json!([{"to": to, "data": format!("0x{}", hex::encode(data))}, "latest"]),
+    )
+    .await?;
     hex::decode(result.trim_start_matches("0x")).map_err(|_| StatusCode::BAD_GATEWAY)
 }
 async fn rpc(method: &str, params: Value) -> Result<String, StatusCode> {
@@ -438,7 +464,11 @@ fn visualize(req: &Value) -> String {
                         fns.push(name.to_string());
                     }
                 } else {
-                    let name = after.split([' ', '{', '(', '\n']).next().unwrap_or("").trim();
+                    let name = after
+                        .split([' ', '{', '(', '\n'])
+                        .next()
+                        .unwrap_or("")
+                        .trim();
                     if !name.is_empty() {
                         contracts.push((file.clone(), name.to_string(), Vec::new()));
                     }
@@ -473,12 +503,12 @@ fn visualize(req: &Value) -> String {
         }
         y += height + 16;
     }
-    format!(
-        "<svg xmlns='http://www.w3.org/2000/svg' width='340' height='{y}'>{boxes}</svg>"
-    )
+    format!("<svg xmlns='http://www.w3.org/2000/svg' width='340' height='{y}'>{boxes}</svg>")
 }
 fn escape(s: &str) -> String {
-    s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
+    s.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
 }
 fn base64(input: &str) -> String {
     const T: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
@@ -490,8 +520,16 @@ fn base64(input: &str) -> String {
             | u32::from(*chunk.get(2).unwrap_or(&0));
         out.push(T[((n >> 18) & 63) as usize] as char);
         out.push(T[((n >> 12) & 63) as usize] as char);
-        out.push(if chunk.len() > 1 { T[((n >> 6) & 63) as usize] as char } else { '=' });
-        out.push(if chunk.len() > 2 { T[(n & 63) as usize] as char } else { '=' });
+        out.push(if chunk.len() > 1 {
+            T[((n >> 6) & 63) as usize] as char
+        } else {
+            '='
+        });
+        out.push(if chunk.len() > 2 {
+            T[(n & 63) as usize] as char
+        } else {
+            '='
+        });
     }
     out
 }
