@@ -213,15 +213,12 @@ async fn enrich(
             .execute(&mut *db)
             .await?;
     }
-    if has_txs {
-        sqlx::query("SELECT project_changes($1)")
+    if has_txs && std::env::var("INDEX_STATE_DIFFS").as_deref() == Ok("true") {
+        sqlx::query(include_str!("sql/state_projection.sql"))
             .bind(hash)
+            .bind(epoch)
             .execute(&mut *db)
             .await?;
-        if std::env::var("INDEX_STATE_DIFFS").as_deref() == Ok("true") {
-            sqlx::query("INSERT INTO jobs(kind,block_hash,object_key,epoch) VALUES('state_changes',$1,$1,$2) ON CONFLICT(kind,block_hash,object_key,handler_version) DO UPDATE SET state='queued',epoch=excluded.epoch,attempts=0,retry_at=now() WHERE jobs.state IN ('dead','done','cancelled')")
-                .bind(hash).bind(epoch).execute(&mut *db).await?;
-        }
     }
     if has_txs && std::env::var("INDEX_TRACES").as_deref() == Ok("true") {
         sqlx::query("INSERT INTO jobs(kind,block_hash,object_key,epoch) VALUES('trace',$1,$1,$2) ON CONFLICT(kind,block_hash,object_key,handler_version) DO UPDATE SET state='queued',epoch=excluded.epoch,attempts=0,retry_at=now(),lease_token=NULL,lease_until=NULL WHERE jobs.state IN ('cancelled','dead') OR (jobs.state='done' AND NOT EXISTS(SELECT FROM call_traces WHERE block_hash=$1))").bind(hash).bind(epoch).execute(&mut *db).await?;

@@ -60,3 +60,5 @@ GRANT EXECUTE ON FUNCTION contract_creation_input(bytea), solidity_constructor_a
 GRANT SELECT ON explorer_tokens,explorer_transfers,explorer_instances TO chainloom_api,chainloom_indexer;
 GRANT SELECT,INSERT,UPDATE,DELETE ON imported_token_info,audit_reports,scam_badges,blob_bodies TO chainloom_api;
 GRANT USAGE,SELECT ON SEQUENCE audit_reports_id_seq TO chainloom_api;
+GRANT EXECUTE ON FUNCTION finish_changes(bytea,jsonb) TO chainloom_worker;
+GRANT SELECT ON state_change_blocks TO chainloom_indexer;

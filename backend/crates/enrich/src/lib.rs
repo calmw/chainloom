@@ -291,8 +291,9 @@ async fn save(
     hash: &[u8],
 ) -> Result<()> {
     match snapshot {
-        Snapshot::Changes(exact) => {
-            sqlx::query("SELECT project_changes($1,$2)")
+        Snapshot::Changes(None) => {}
+        Snapshot::Changes(Some(exact)) => {
+            sqlx::query("SELECT finish_changes($1,$2)")
                 .bind(hash)
                 .bind(exact)
                 .execute(db)
@@ -322,10 +323,6 @@ async fn save(
                 .bind(hash)
                 .bind(rows)
                 .execute(&mut *db)
-                .await?;
-            sqlx::query("SELECT project_changes($1)")
-                .bind(hash)
-                .execute(db)
                 .await?;
         }
         Snapshot::TokenBalance(id, value) => {
