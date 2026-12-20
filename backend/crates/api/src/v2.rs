@@ -382,11 +382,7 @@ pub async fn get(p: &PgPool, path: &str, params: &Params, csv: bool) -> Result<V
             return Ok(json!({"items":[],"next_page_params":null,"supported":false}));
         }
         ["advanced-filters", "methods"] => {
-            return Ok(json!({"items":[
-                {"id":"0xa9059cbb","name":"transfer"},
-                {"id":"0x23b872dd","name":"transferFrom"},
-                {"id":"0x095ea7b3","name":"approve"}
-            ]}));
+            return methods(p, text).await;
         }
         ["config", "backend-version"] => {
             return Ok(json!({"backend_version":env!("CARGO_PKG_VERSION")}));
@@ -1103,4 +1099,78 @@ fn decode_deposit(row: (i64, i32, Vec<u8>, Vec<u8>, Vec<u8>)) -> Option<V> {
         "withdrawal_credentials": field(1),
         "log_index": index
     }))
+}
+
+async fn methods(p: &PgPool, q: &str) -> Result<V, StatusCode> {
+    let rows: Vec<(Vec<u8>, i64)> = sqlx::query_as(
+        "SELECT substring(t.input,1,4), count(*) FROM transactions t JOIN canonical_transactions i USING(tx_hash) WHERE length(t.input)>=4 GROUP BY 1 ORDER BY 2 DESC, 1 LIMIT 100",
+    )
+    .fetch_all(p)
+    .await
+    .map_err(db)?;
+    let names = method_names(p).await?;
+    let query = q.trim().to_ascii_lowercase();
+    let mut items = Vec::new();
+    for (selector, _) in rows {
+        let id = format!("0x{}", hex::encode(&selector));
+        let name = names.get(&id).cloned().unwrap_or_default();
+        if query.is_empty()
+            || id.contains(query.trim_start_matches("0x"))
+            || name.to_ascii_lowercase().contains(&query)
+        {
+            items.push(json!({"id": id, "name": name}));
+        }
+    }
+    if items.is_empty() && query.starts_with("0x") && query.len() == 10 {
+        items.push(json!({"id": query, "name": names.get(&query).cloned().unwrap_or_default()}));
+    }
+    items.truncate(20);
+    Ok(json!({"items": items}))
+}
+
+async fn method_names(p: &PgPool) -> Result<HashMap<String, String>, StatusCode> {
+    let mut names = HashMap::from([
+        ("0xa9059cbb".into(), "transfer".into()),
+        ("0x23b872dd".into(), "transferFrom".into()),
+        ("0x095ea7b3".into(), "approve".into()),
+        ("0xa0712d68".into(), "mint".into()),
+        ("0x40c10f19".into(), "mint".into()),
+        ("0x42842e0e".into(), "safeTransferFrom".into()),
+        ("0xb88d4fde".into(), "safeTransferFrom".into()),
+        ("0xf242432a".into(), "safeTransferFrom".into()),
+        ("0xa22cb465".into(), "setApprovalForAll".into()),
+        ("0x2e1a7d4d".into(), "withdraw".into()),
+        ("0xd0e30db0".into(), "deposit".into()),
+        ("0x3593564c".into(), "execute".into()),
+        ("0x1fad948c".into(), "handleOps".into()),
+        ("0x765e827f".into(), "handleOps".into()),
+    ]);
+    let abis: Vec<V> = sqlx::query_scalar("SELECT abi FROM current_verifications WHERE abi IS NOT NULL")
+        .fetch_all(p)
+        .await
+        .map_err(db)?;
+    for abi in abis {
+        let Some(items) = abi.as_array() else { continue };
+        for item in items {
+            if item["type"] != "function" {
+                continue;
+            }
+            let Some(name) = item["name"].as_str() else { continue };
+            let types = item["inputs"]
+                .as_array()
+                .map(|inputs| {
+                    inputs
+                        .iter()
+                        .filter_map(|input| input["type"].as_str())
+                        .collect::<Vec<_>>()
+                        .join(",")
+                })
+                .unwrap_or_default();
+            let selector = chainloom_chain::keccak256(format!("{name}({types})").as_bytes());
+            names
+                .entry(format!("0x{}", hex::encode(&selector.as_slice()[..4])))
+                .or_insert_with(|| name.to_owned());
+        }
+    }
+    Ok(names)
 }
