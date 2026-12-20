@@ -6,7 +6,9 @@
 
 [数据库性能与复测](docs/16-大数据量数据库与接口性能方案.md) · [Swagger 核对与补全范围](docs/17-官方接口核对与补全范围.md)
 
-[快速部署](#本地启动) · [运行配置](docs/11-目录与服务部署.md) · [索引与重组](docs/08-双路同步与链重组.md) · [资产与调用解码](docs/14-代币索引与调用解码.md) · [文档导航](docs/文档导航.md)
+[快速部署](#local-start) · [运行配置](docs/11-目录与服务部署.md) · [索引与重组](docs/08-双路同步与链重组.md) · [资产与调用解码](docs/14-代币索引与调用解码.md) · [文档导航](docs/文档导航.md)
+
+<a id="local-start"></a>
 
 ## 本地启动
 
@@ -39,7 +41,7 @@ curl -fsS http://localhost:8080/metrics
 curl -fsS http://localhost:8080/api/v2/main-page/blocks
 ```
 
-打开 [Chainloom 首页](http://localhost:3000)。migrate 与 roles 顺序退出且状态为 0 属于正常现象。停止时用 docker compose down 保留数据卷。只需后端时从 COMPOSE_FILE 去掉最后一项并从构建命令去掉 frontend。默认端口仅绑定本机。本机数据库地址、库名和各服务账号见[本机数据库账号](docs/11-目录与服务部署.md#本机数据库账号)。
+打开 [Chainloom 首页](http://localhost:3000)。migrate 与 roles 顺序退出且状态为 0 属于正常现象。停止时用 docker compose down 保留数据卷。只需后端时从 COMPOSE_FILE 去掉最后一项并从构建命令去掉 frontend。默认端口仅绑定本机。本机数据库地址、库名和各服务账号见[本机数据库账号](docs/11-目录与服务部署.md#local-db-accounts)。
 
 ## 服务与数据流
 
@@ -66,6 +68,19 @@ flowchart LR
 | verifier | 受信内网提交源码，按当前合约代码精确匹配编译结果 |
 
 所有后端服务共用一个 Cargo Workspace，通过独立进程和数据库角色部署。索引、补全和查询均保留来源块，倒序回填不会把较旧观测当作最新值。重组时查询切换到新主链。
+
+### 扫链代码在哪
+
+Indexer 进程只负责调度。扫链、校验和入库拆在相邻 crate，不都写在 `backend/crates/indexer`。
+
+| 步骤 | 代码 |
+| --- | --- |
+| 启动入口 | [backend/crates/chainloom/src/main.rs](backend/crates/chainloom/src/main.rs) 的 `run --mode indexer` |
+| 追头、补洞、重组调度 | [backend/crates/indexer/src/service.rs](backend/crates/indexer/src/service.rs) |
+| 向节点取块和回执 | [backend/crates/rpc/src/blocks.rs](backend/crates/rpc/src/blocks.rs) 的 `fetch` |
+| 单块校验并写入 | [backend/crates/store/src/import.rs](backend/crates/store/src/import.rs) 的 `publish`，SQL 在 [backend/crates/store/src/sql](backend/crates/store/src/sql) |
+| 余额、代码、trace、NFT | [backend/crates/enrich/src/lib.rs](backend/crates/enrich/src/lib.rs)，由 Worker 进程执行 |
+| 主链切换和当前余额 | [backend/migrations](backend/migrations) 里的触发器和 `rewind_chain` |
 
 ### 选择采集范围
 
