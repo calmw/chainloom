@@ -5,6 +5,7 @@ edition.workspace = true
 publish.workspace = true
 
 [dependencies]
+moka = { version = "0.12", features = ["future"] }
 async-graphql = { version = "7", default-features = false }
 axum = { workspace = true, features = ["ws", "multipart"] }
 chainloom-chain.workspace = true

@@ -466,8 +466,7 @@ pub async fn get(p: &PgPool, path: &str, params: &Params, csv: bool) -> Result<V
             let hash = a.as_deref().ok_or(INVALID)?;
             let skip=params.get("state_changes_count").map(|n|number(n)).transpose()?.unwrap_or(0);
             if !(0..=100_000).contains(&skip) {return Err(INVALID)}
-            let mut result=one!(include_str!("sql/state_changes.sql"),hash,limit+1,skip)?;
-            if result["ready"]!=true {return Err(StatusCode::SERVICE_UNAVAILABLE)}
+            let mut result=crate::state_changes::page(p,hash,limit+1,skip).await?;
             let items=result["items"].as_array_mut().ok_or(StatusCode::INTERNAL_SERVER_ERROR)?;
             let more = items.len() > limit as usize;
             items.truncate(limit as usize);
