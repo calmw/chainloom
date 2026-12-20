@@ -496,9 +496,9 @@ pub async fn get(p: &PgPool, path: &str, params: &Params, csv: bool) -> Result<V
                 let address = item["address"]["hash"].as_str().unwrap_or("");
                 let token = item["token"]["address_hash"].as_str();
                 let token_id = item["token_id"].as_str();
-                let snapshot: Option<String> = if let Ok(addr) = bytes(address, 20) {
-                    sqlx::query_scalar(
-                        "SELECT value::text FROM balance_snapshots WHERE address=$1 AND contract IS NOT DISTINCT FROM $2 AND token_id IS NOT DISTINCT FROM $3::text::numeric AND height<=$4 ORDER BY height DESC LIMIT 1",
+                let snapshot: Option<(String, i64)> = if let Ok(addr) = bytes(address, 20) {
+                    sqlx::query_as(
+                        "SELECT s.value::text, s.height FROM balance_snapshots s JOIN blocks b ON b.hash=s.block_hash AND b.canonical WHERE s.address=$1 AND s.contract IS NOT DISTINCT FROM $2 AND s.token_id IS NOT DISTINCT FROM $3::text::numeric AND s.height<=$4 ORDER BY (s.height=$4) DESC, s.height DESC LIMIT 1",
                     )
                     .bind(addr)
                     .bind(token.and_then(|h| bytes(h, 20).ok()))
@@ -510,7 +510,15 @@ pub async fn get(p: &PgPool, path: &str, params: &Params, csv: bool) -> Result<V
                 } else {
                     None
                 };
-                let after = snapshot
+                let rpc_after = if snapshot.as_ref().is_some_and(|(_, h)| *h == height) {
+                    None
+                } else if token.is_some() {
+                    crate::proxy::rpc_token_balance(token.unwrap_or(""), address, token_id, height).await
+                } else {
+                    crate::proxy::rpc_balance(address, height).await
+                };
+                let after = rpc_after
+                    .or_else(|| snapshot.map(|(value, _)| value))
                     .and_then(|v| v.parse::<i128>().ok())
                     .unwrap_or_else(|| if change >= 0 { change } else { 0 });
                 let before = after - change;
