@@ -279,32 +279,6 @@ async fn call_addresses(address: &str, data: &str) -> Option<Vec<Vec<u8>>> {
     Some(out)
 }
 
-pub(crate) async fn rpc_balance(address: &str, block: i64) -> Option<String> {
-    let tag = format!("0x{block:x}");
-    let value = rpc("eth_getBalance", json!([address, tag])).await.ok()?;
-    hex_quantity(&value)
-}
-
-pub(crate) async fn rpc_token_balance(
-    contract: &str,
-    holder: &str,
-    token_id: Option<&str>,
-    block: i64,
-) -> Option<String> {
-    let holder = holder.trim_start_matches("0x");
-    let data = if let Some(id) = token_id.filter(|v| !v.is_empty() && *v != "null") {
-        let id = id.parse::<u128>().ok()?;
-        format!("0x00fdd58e{:0>64}{id:064x}", holder)
-    } else {
-        format!("0x70a08231{:0>64}", holder)
-    };
-    let tag = format!("0x{block:x}");
-    let value = rpc("eth_call", json!([{"to": contract, "data": data}, tag]))
-        .await
-        .ok()?;
-    hex_quantity(&value)
-}
-
 pub(crate) async fn rpc(method: &str, params: V) -> Result<String, ()> {
     let url = std::env::var("READ_RPC_URL").map_err(|_| ())?;
     let client = reqwest::Client::builder()
@@ -330,32 +304,6 @@ fn word_address(value: &str) -> Option<Vec<u8>> {
     }
     let addr = bytes[bytes.len() - 20..].to_vec();
     addr.iter().any(|b| *b != 0).then_some(addr)
-}
-
-fn hex_quantity(value: &str) -> Option<String> {
-    let raw = value.trim_start_matches("0x");
-    if raw.is_empty() {
-        return Some("0".into());
-    }
-    u128::from_str_radix(raw, 16)
-        .ok()
-        .map(|n| n.to_string())
-        .or_else(|| {
-            let bytes = hex::decode(if raw.len() % 2 == 1 {
-                format!("0{raw}")
-            } else {
-                raw.to_owned()
-            })
-            .ok()?;
-            Some(
-                bytes
-                    .iter()
-                    .fold(0u128, |acc, b| {
-                        acc.saturating_mul(256).saturating_add(*b as u128)
-                    })
-                    .to_string(),
-            )
-        })
 }
 
 fn u64_word(bytes: &[u8], offset: usize) -> Option<u64> {

@@ -13,6 +13,7 @@ mod graphql;
 mod metrics;
 mod proxy;
 mod read;
+mod revert;
 mod services;
 mod v2;
 mod verify;

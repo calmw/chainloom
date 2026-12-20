@@ -439,6 +439,13 @@ pub async fn get(p: &PgPool, path: &str, params: &Params, csv: bool) -> Result<V
                 "SELECT item FROM explorer_txs WHERE tx_hash=$1 UNION ALL SELECT item FROM explorer_pending WHERE hash=cl_hex($1) LIMIT 1",
                 &a
             )?;
+            if tx["status"]=="error" {
+                let root:Option<V>=sqlx::query_scalar("SELECT root FROM call_traces WHERE block_hash=$1 AND tx_index=$2")
+                    .bind(bytes(tx["block_hash"].as_str().ok_or(INVALID)?,32)?)
+                    .bind(tx["position"].as_i64().ok_or(INVALID)? as i32)
+                    .fetch_optional(p).await.map_err(db)?;
+                tx["revert_reason"]=root.as_ref().map(crate::revert::decode).unwrap_or(V::Null);
+            }
             tx["token_transfers"] = V::Array(rows!(
                 "SELECT item FROM explorer_transfers WHERE tx_hash=$1 AND (cardinality($9)=0 OR standard=ANY($9)) ORDER BY log_index,batch_index"
             ));
@@ -455,83 +462,14 @@ pub async fn get(p: &PgPool, path: &str, params: &Params, csv: bool) -> Result<V
         ),
         ["transactions", _, "state-changes"] => {
             let hash = a.as_deref().ok_or(INVALID)?;
-            let mut items = sqlx::query_scalar::<_, V>(
-                "SELECT jsonb_build_object('address',cl_address(t.from_address),'balance_before',null,'balance_after',null,'change',('-'||t.value::text),'is_miner',false,'token',null,'token_id',null,'type','coin','ui_multiplier',null)
-                 FROM explorer_txs x JOIN transactions t USING(tx_hash) WHERE x.tx_hash=$1 AND t.value>0
-                 UNION ALL
-                 SELECT jsonb_build_object('address',cl_address(t.to_address),'balance_before',null,'balance_after',null,'change',t.value::text,'is_miner',false,'token',null,'token_id',null,'type','coin','ui_multiplier',null)
-                 FROM explorer_txs x JOIN transactions t USING(tx_hash) WHERE x.tx_hash=$1 AND t.value>0 AND t.to_address IS NOT NULL
-                 UNION ALL
-                 SELECT jsonb_build_object('address',item->'from','balance_before',null,'balance_after',null,'change',('-'||coalesce(item->'total'->>'value',item->'total'->>'token_id','0')),'is_miner',false,'token',item->'token','token_id',item->'total'->>'token_id','type','token','ui_multiplier',null)
-                 FROM explorer_transfers WHERE tx_hash=$1
-                 UNION ALL
-                 SELECT jsonb_build_object('address',item->'to','balance_before',null,'balance_after',null,'change',coalesce(item->'total'->>'value',item->'total'->>'token_id','0'),'is_miner',false,'token',item->'token','token_id',item->'total'->>'token_id','type','token','ui_multiplier',null)
-                 FROM explorer_transfers WHERE tx_hash=$1
-                 UNION ALL
-                 SELECT jsonb_build_object('address',cl_address(t.from_address),'balance_before',null,'balance_after',null,'change',('-'||(r.gas_used*coalesce(r.effective_gas_price,0))::text),'is_miner',false,'token',null,'token_id',null,'type','coin','ui_multiplier',null)
-                 FROM explorer_txs x JOIN transactions t USING(tx_hash) JOIN receipts r ON r.block_hash=x.block_hash AND r.tx_index=x.tx_index WHERE x.tx_hash=$1 AND r.gas_used*coalesce(r.effective_gas_price,0)>0
-                 UNION ALL
-                 SELECT jsonb_build_object('address',b.item->'miner','balance_before',null,'balance_after',null,'change',(r.gas_used*coalesce(r.effective_gas_price,0))::text,'is_miner',true,'token',null,'token_id',null,'type','coin','ui_multiplier',null)
-                 FROM explorer_txs x JOIN receipts r ON r.block_hash=x.block_hash AND r.tx_index=x.tx_index JOIN explorer_blocks b ON b.hash=x.block_hash WHERE x.tx_hash=$1 AND r.gas_used*coalesce(r.effective_gas_price,0)>0
-                 UNION ALL
-                 SELECT jsonb_build_object('address',cl_address(from_address),'balance_before',null,'balance_after',null,'change',('-'||value::text),'is_miner',false,'token',null,'token_id',null,'type','coin','ui_multiplier',null)
-                 FROM explorer_internal WHERE tx_hash=$1 AND value>0 AND from_address IS NOT NULL
-                 UNION ALL
-                 SELECT jsonb_build_object('address',cl_address(to_address),'balance_before',null,'balance_after',null,'change',value::text,'is_miner',false,'token',null,'token_id',null,'type','coin','ui_multiplier',null)
-                 FROM explorer_internal WHERE tx_hash=$1 AND value>0 AND to_address IS NOT NULL",
-            )
-            .bind(hash)
-            .fetch_all(p)
-            .await
-            .map_err(db)?;
-            let height: i64 = sqlx::query_scalar("SELECT height FROM explorer_txs WHERE tx_hash=$1")
-                .bind(hash)
-                .fetch_one(p)
-                .await
-                .map_err(db)?;
-            for item in &mut items {
-                let change = item["change"].as_str().unwrap_or("0").parse::<i128>().unwrap_or(0);
-                let address = item["address"]["hash"].as_str().unwrap_or("");
-                let token = item["token"]["address_hash"].as_str();
-                let token_id = item["token_id"].as_str();
-                let snapshot: Option<(String, i64)> = if let Ok(addr) = bytes(address, 20) {
-                    sqlx::query_as(
-                        "SELECT s.value::text, s.height FROM balance_snapshots s JOIN blocks b ON b.hash=s.block_hash AND b.canonical WHERE s.address=$1 AND s.contract IS NOT DISTINCT FROM $2 AND s.token_id IS NOT DISTINCT FROM $3::text::numeric AND s.height<=$4 ORDER BY (s.height=$4) DESC, s.height DESC LIMIT 1",
-                    )
-                    .bind(addr)
-                    .bind(token.and_then(|h| bytes(h, 20).ok()))
-                    .bind(token_id)
-                    .bind(height)
-                    .fetch_optional(p)
-                    .await
-                    .map_err(db)?
-                } else {
-                    None
-                };
-                let rpc_after = if snapshot.as_ref().is_some_and(|(_, h)| *h == height) {
-                    None
-                } else if token.is_some() {
-                    crate::proxy::rpc_token_balance(token.unwrap_or(""), address, token_id, height).await
-                } else {
-                    crate::proxy::rpc_balance(address, height).await
-                };
-                let after = rpc_after
-                    .or_else(|| snapshot.map(|(value, _)| value))
-                    .and_then(|v| v.parse::<i128>().ok())
-                    .unwrap_or(change.max(0));
-                let before = after - change;
-                item["balance_after"] = json!(after.max(0).to_string());
-                item["balance_before"] = json!(before.max(0).to_string());
-            }
-            let skip = params.get("state_changes_count").map(|n| number(n)).transpose()?.unwrap_or(0) as usize;
-            if skip > items.len() {
-                items.clear();
-            } else {
-                items.drain(..skip.min(items.len()));
-            }
+            let skip=params.get("state_changes_count").map(|n|number(n)).transpose()?.unwrap_or(0);
+            if !(0..=100_000).contains(&skip) {return Err(INVALID)}
+            let mut result=one!(include_str!("sql/state_changes.sql"),hash,limit+1,skip)?;
+            if result["ready"]!=true {return Err(StatusCode::SERVICE_UNAVAILABLE)}
+            let items=result["items"].as_array_mut().ok_or(StatusCode::INTERNAL_SERVER_ERROR)?;
             let more = items.len() > limit as usize;
             items.truncate(limit as usize);
-            return Ok(json!({"items":items,"next_page_params": more.then_some(json!({"state_changes_count": skip + limit as usize, "items_count": limit}))}));
+            return Ok(json!({"items":items,"next_page_params": more.then_some(json!({"state_changes_count": skip + limit, "items_count": limit}))}));
         }
         ["transactions", _, "summary"] => {
             let transfers: i64 = sqlx::query_scalar("SELECT count(*) FROM explorer_transfers WHERE tx_hash=$1")
