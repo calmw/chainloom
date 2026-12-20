@@ -264,6 +264,37 @@ fn stat_cpu_ticks(stat: &str) -> Option<f64> {
     Some(utime + stime)
 }
 
+#[cfg(target_os = "linux")]
+pub(crate) fn memory_sample(configured: u64) -> Option<(u64, u64)> {
+    let cgroup = cgroup_v2_dir()
+        .map(|dir| (dir, "memory.current", "memory.max"))
+        .or_else(|| {
+            cgroup_v1_dir("memory")
+                .map(|dir| (dir, "memory.usage_in_bytes", "memory.limit_in_bytes"))
+        });
+    if let Some((dir, usage, limit)) = cgroup {
+        let ceiling = read_limit(&dir.join(limit)).unwrap_or(0);
+        let budget = match (configured, ceiling) {
+            (0, n) | (n, 0) => n,
+            (a, b) => a.min(b),
+        };
+        if budget > 0
+            && let Some(current) = read_u64(&dir.join(usage))
+        {
+            return Some((current, budget));
+        }
+    }
+    if configured == 0 {
+        return None;
+    }
+    let status = fs::read_to_string("/proc/self/status").ok()?;
+    Some((status_kb(&status, "VmRSS:")? as u64, configured))
+}
+#[cfg(not(target_os = "linux"))]
+pub(crate) fn memory_sample(_: u64) -> Option<(u64, u64)> {
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

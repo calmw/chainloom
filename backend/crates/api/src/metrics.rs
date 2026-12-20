@@ -21,6 +21,8 @@ use std::{
 const HTTP_BUCKETS: &[f64] = &[
     0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0, 10.0,
 ];
+#[path = "guard.rs"]
+pub(crate) mod guard;
 static HANDLE: OnceLock<PrometheusHandle> = OnceLock::new();
 static CHANNEL_POLL_MS: AtomicU64 = AtomicU64::new(0);
 
@@ -50,6 +52,7 @@ pub fn spawn_refresh(queries: Option<Queries>) {
     if STARTED.set(()).is_err() {
         return;
     }
+    guard::start();
     tokio::spawn(async move {
         let pool = queries.0.pool().clone();
         let mut interval = tokio::time::interval(Duration::from_secs(15));
@@ -83,7 +86,7 @@ pub async fn track(request: Request, next: Next) -> Response {
         .get::<MatchedPath>()
         .map(|path| path.as_str().to_owned())
         .unwrap_or_else(|| "unmatched".into());
-    let response = next.run(request).await;
+    let response = guard::dispatch(request, next).await;
     if route != "/metrics" {
         let code = response.status().as_u16().to_string();
         let elapsed = started.elapsed().as_secs_f64();
