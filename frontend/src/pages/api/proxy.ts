@@ -35,10 +35,16 @@ const handler = async(nextReq: NextApiRequest, nextRes: NextApiResponse) => {
     return;
   }
 
-  const apiRes = await fetchFactory(nextReq)(
-    url.toString(),
-    pickBy(pick(nextReq, [ 'body', 'method' ]), Boolean),
-  );
+  let apiRes;
+  try {
+    apiRes = await fetchFactory(nextReq)(
+      statsProxyUrl(url),
+      pickBy(pick(nextReq, [ 'body', 'method' ]), Boolean),
+    );
+  } catch {
+    nextRes.status(502).json({ error: 'Upstream request failed' });
+    return;
+  }
 
   // proxy some headers from API
   const HEADERS_TO_PROXY = [
@@ -64,6 +70,25 @@ const handler = async(nextReq: NextApiRequest, nextRes: NextApiResponse) => {
 
   nextRes.status(apiRes.status).send(apiRes.body);
 };
+
+// The browser and the published Stats port use STATS_API_HOST. Inside Compose the
+// Next.js server shares the API network namespace, where that host port is closed.
+// STATS_INTERNAL_URL is the address this server can actually reach.
+function statsProxyUrl(url: URL): string {
+  const internal = process.env.STATS_INTERNAL_URL;
+  const statsHost = process.env.NEXT_PUBLIC_STATS_API_HOST || appConfig.apis.stats?.endpoint;
+  if (!internal || !statsHost) {
+    return url.toString();
+  }
+  try {
+    if (url.origin !== new URL(statsHost).origin) {
+      return url.toString();
+    }
+    return new URL(`${ url.pathname }${ url.search }`, internal).toString();
+  } catch {
+    return url.toString();
+  }
+}
 
 export default handler;
 

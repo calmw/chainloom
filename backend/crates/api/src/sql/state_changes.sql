@@ -22,6 +22,21 @@
   FROM tx JOIN token_transfers t ON t.block_hash=$1 AND t.tx_index=pos
   CROSS JOIN LATERAL (VALUES(t.sender,-t.amount),(t.recipient,t.amount)) v(addr,amount)
   WHERE ok AND v.addr<>decode(repeat('00',20),'hex')
+  UNION ALL
+  SELECT pos,src,NULL,NULL,-receipt_blob_fee(r.extra),false
+  FROM tx JOIN receipts r ON r.block_hash=$1 AND r.tx_index=pos
+  WHERE receipt_blob_fee(r.extra)>0
+  UNION ALL
+  SELECT (SELECT max(pos) FROM tx),w.address,NULL,NULL,w.amount_wei,coalesce(w.address=(SELECT miner FROM tx LIMIT 1),false)
+  FROM withdrawals w WHERE w.block_hash=$1 AND EXISTS(SELECT FROM tx)
+  UNION ALL
+  SELECT (SELECT max(pos) FROM tx),s.address,s.contract,s.token_id,s.value-prev.value,false
+  FROM balance_snapshots s
+  JOIN balance_snapshots prev ON prev.block_hash=$8 AND prev.address=s.address
+   AND prev.contract IS NOT DISTINCT FROM s.contract AND prev.token_id IS NOT DISTINCT FROM s.token_id
+  WHERE $8 IS NOT NULL AND s.block_hash=$1 AND s.contract IS NOT NULL AND s.value<>prev.value
+   AND NOT EXISTS (SELECT FROM token_transfers t WHERE t.block_hash=$1 AND t.contract=s.contract
+     AND (t.sender=s.address OR t.recipient=s.address) AND t.token_id IS NOT DISTINCT FROM s.token_id)
  ), net AS (
   SELECT pos,addr,contract,token_id,sum(amount) delta,bool_or(miner) miner
   FROM flows WHERE addr IS NOT NULL AND amount<>0

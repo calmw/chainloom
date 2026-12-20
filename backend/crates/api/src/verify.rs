@@ -17,22 +17,62 @@ pub async fn submit(
     headers: HeaderMap,
     request: Request,
 ) -> Result<Json<Value>, StatusCode> {
-    let _ = q.ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
+    let queries = q.ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
     let address: Address = address
         .parse()
         .map_err(|_| StatusCode::UNPROCESSABLE_ENTITY)?;
-    if !matches!(method.as_str(), "flattened-code" | "standard-input") {
+    if !matches!(
+        method.as_str(),
+        "flattened-code"
+            | "standard-input"
+            | "multi-part"
+            | "sourcify"
+            | "vyper-code"
+            | "vyper-multi-part"
+            | "vyper-standard-input"
+            | "stylus-code"
+            | "stylus-github-repository"
+            | "proxy"
+    ) {
         return Err(StatusCode::UNPROCESSABLE_ENTITY);
     }
     let url = std::env::var("VERIFIER_URL").unwrap_or_else(|_| "http://127.0.0.1:8082".into());
     let token = std::env::var("VERIFIER_TOKEN").map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
-    let payload = if method == "standard-input" {
-        standard_input(&address, headers, request).await?
-    } else {
-        let body = axum::body::to_bytes(request.into_body(), 512 * 1024)
-            .await
-            .map_err(|_| StatusCode::UNPROCESSABLE_ENTITY)?;
-        flattened(&address, &body)?
+    let payload = match method.as_str() {
+        "standard-input" | "multi-part" | "vyper-standard-input" | "vyper-multi-part" => {
+            let mut payload = standard_input(&address, headers, request).await?;
+            if method.starts_with("vyper") {
+                payload["language"] = json!("vyper");
+                if payload["file"].as_str().is_some_and(|f| f.ends_with(".sol")) {
+                    payload["file"] = json!(vyper_file(&payload));
+                }
+            }
+            payload
+        }
+        "vyper-code" => {
+            let body = axum::body::to_bytes(request.into_body(), 512 * 1024)
+                .await
+                .map_err(|_| StatusCode::UNPROCESSABLE_ENTITY)?;
+            let mut payload = flattened(&address, &body)?;
+            payload["file"] = json!("Contract.vy");
+            payload["language"] = json!("vyper");
+            payload["sources"] = json!({"Contract.vy": payload["sources"]["Contract.sol"]});
+            payload
+        }
+        "sourcify" => sourcify_payload(&queries, &address).await?,
+        "stylus-code" | "stylus-github-repository" => {
+            let body = axum::body::to_bytes(request.into_body(), 512 * 1024)
+                .await
+                .map_err(|_| StatusCode::UNPROCESSABLE_ENTITY)?;
+            stylus_payload(&queries, &address, &body, method == "stylus-github-repository").await?
+        }
+        "proxy" => proxy_payload(&queries, &address).await?,
+        _ => {
+            let body = axum::body::to_bytes(request.into_body(), 512 * 1024)
+                .await
+                .map_err(|_| StatusCode::UNPROCESSABLE_ENTITY)?;
+            flattened(&address, &body)?
+        }
     };
     let topic = format!("addresses:{address:#x}");
     let _ = bus.send(Arc::new((
@@ -41,7 +81,11 @@ pub async fn submit(
         json!({}),
     )));
     tokio::spawn(async move {
-        let result = compile(&url, &token, payload).await;
+        let result = if payload.get("deployed_bytecode").is_some() {
+            record(&url, &token, payload).await
+        } else {
+            compile(&url, &token, payload).await
+        };
         let payload = match result {
             Ok(()) => json!({"status":"success"}),
             Err(message) => json!({"status":"error","errors":{"contract_source_code":[message]}}),
@@ -57,6 +101,240 @@ pub async fn submit(
     Ok(Json(
         json!({"message":"Smart-contract verification started"}),
     ))
+}
+
+async fn record(url: &str, token: &str, payload: Value) -> Result<(), String> {
+    post_verifier(url, token, "/api/v1/record-match", payload).await
+}
+
+pub async fn verify_proxy_now(q: &Queries, address: &str) -> Result<(), StatusCode> {
+    let parsed: Address = address
+        .parse()
+        .map_err(|_| StatusCode::UNPROCESSABLE_ENTITY)?;
+    let payload = proxy_payload(q, &parsed).await?;
+    let url = std::env::var("VERIFIER_URL").unwrap_or_else(|_| "http://127.0.0.1:8082".into());
+    let token = std::env::var("VERIFIER_TOKEN").map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+    record(&url, &token, payload)
+        .await
+        .map_err(|_| StatusCode::UNPROCESSABLE_ENTITY)
+}
+
+async fn post_verifier(url: &str, token: &str, path: &str, payload: Value) -> Result<(), String> {
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(60))
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .map_err(|_| "verifier unavailable".to_string())?;
+    let response = client
+        .post(format!("{}{path}", url.trim_end_matches('/')))
+        .bearer_auth(token)
+        .json(&payload)
+        .send()
+        .await
+        .map_err(|_| "verifier unavailable".to_string())?;
+    if response.status().is_success() {
+        Ok(())
+    } else {
+        Err("compiler rejected the submitted source".into())
+    }
+}
+
+async fn sourcify_payload(q: &Queries, address: &Address) -> Result<Value, StatusCode> {
+    let pool = q.0.pool();
+    let chain: String = sqlx::query_scalar("SELECT chain_id::text FROM chain_state")
+        .fetch_one(pool)
+        .await
+        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+    let base = std::env::var("SOURCIFY_SERVER_URL")
+        .unwrap_or_else(|_| "https://sourcify.dev/server".into());
+    let url = format!(
+        "{}/v2/contract/{chain}/{address:#x}?fields=sources,abi,compilation,runtimeBytecode",
+        base.trim_end_matches('/')
+    );
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(20))
+        .build()
+        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+    let body: Value = client
+        .get(url)
+        .send()
+        .await
+        .map_err(|_| StatusCode::BAD_GATEWAY)?
+        .json()
+        .await
+        .map_err(|_| StatusCode::BAD_GATEWAY)?;
+    let runtime = body["runtimeBytecode"]["onchainBytecode"]
+        .as_str()
+        .or_else(|| body["runtimeBytecode"].as_str())
+        .ok_or(StatusCode::NOT_FOUND)?;
+    let mut sources = serde_json::Map::new();
+    if let Some(map) = body["sources"].as_object() {
+        for (name, value) in map {
+            let content = value["content"].as_str().or_else(|| value.as_str()).unwrap_or("");
+            sources.insert(name.clone(), json!(content));
+        }
+    }
+    if sources.is_empty() {
+        return Err(StatusCode::NOT_FOUND);
+    }
+    Ok(json!({
+        "address": format!("{address:#x}"),
+        "language": language_name(body["compilation"]["language"].as_str().unwrap_or("solidity")),
+        "compiler": body["compilation"]["compilerVersion"].as_str().unwrap_or("sourcify"),
+        "sources": sources,
+        "abi": body["abi"].clone(),
+        "settings": body["compilation"].clone(),
+        "deployed_bytecode": runtime,
+        "provider": "sourcify"
+    }))
+}
+
+async fn stylus_payload(
+    q: &Queries,
+    address: &Address,
+    body: &[u8],
+    github: bool,
+) -> Result<Value, StatusCode> {
+    let req: Value = serde_json::from_slice(body).unwrap_or(json!({}));
+    let runtime: Vec<u8> = sqlx::query_scalar("SELECT runtime_code FROM current_contract_codes WHERE address=$1")
+        .bind(crate::v2::bytes(&format!("{address:#x}"), 20)?)
+        .fetch_optional(q.0.pool())
+        .await
+        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?
+        .ok_or(StatusCode::NOT_FOUND)?;
+    if !runtime.starts_with(&[0xef, 0xf0, 0x00, 0x00]) {
+        return Err(StatusCode::UNPROCESSABLE_ENTITY);
+    }
+    let sources = if github {
+        github_sources(&req).await?
+    } else {
+        json!({"lib.rs": req["source_code"].as_str().unwrap_or("")})
+    };
+    Ok(json!({
+        "address": format!("{address:#x}"),
+        "language": "stylus_rust",
+        "compiler": req["cargo_stylus_version"].as_str().or(req["compiler_version"].as_str()).unwrap_or("stylus"),
+        "sources": sources,
+        "abi": [],
+        "settings": {
+            "contract": req["contract_name"].as_str().unwrap_or("Contract"),
+            "repository_url": req["repository_url"],
+            "commit": req["commit"],
+            "path_prefix": req["path_prefix"]
+        },
+        "deployed_bytecode": format!("0x{}", chainloom_chain::hex::encode(&runtime)),
+        "provider": "stylus-runtime"
+    }))
+}
+
+async fn github_sources(req: &Value) -> Result<Value, StatusCode> {
+    let repo = req["repository_url"].as_str().ok_or(StatusCode::UNPROCESSABLE_ENTITY)?;
+    let commit = req["commit"].as_str().or(req["commit_hash"].as_str()).ok_or(StatusCode::UNPROCESSABLE_ENTITY)?;
+    let prefix = req["path_prefix"].as_str().unwrap_or("").trim_matches('/');
+    let (owner, name) = github_repo(repo).ok_or(StatusCode::UNPROCESSABLE_ENTITY)?;
+    if commit.is_empty() || commit.len() > 64 || !commit.chars().all(|c| c.is_ascii_hexdigit()) {
+        return Err(StatusCode::UNPROCESSABLE_ENTITY);
+    }
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(20))
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+    let mut sources = serde_json::Map::new();
+    for file in ["Cargo.toml", "src/lib.rs", "src/main.rs"] {
+        let path = if prefix.is_empty() {
+            file.to_string()
+        } else {
+            format!("{prefix}/{file}")
+        };
+        let url = format!("https://raw.githubusercontent.com/{owner}/{name}/{commit}/{path}");
+        if let Ok(response) = client.get(url).send().await
+            && response.status().is_success()
+            && let Ok(text) = response.text().await
+            && text.len() <= 256 * 1024
+        {
+            sources.insert(path, json!(text));
+        }
+    }
+    if sources.is_empty() {
+        return Err(StatusCode::NOT_FOUND);
+    }
+    Ok(Value::Object(sources))
+}
+
+fn github_repo(url: &str) -> Option<(String, String)> {
+    let rest = url.strip_prefix("https://github.com/")?;
+    let mut parts = rest.trim_matches('/').split('/');
+    let owner = parts.next()?.to_string();
+    let name = parts.next()?.trim_end_matches(".git").to_string();
+    if owner.is_empty()
+        || name.is_empty()
+        || !owner.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+        || !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == '.')
+    {
+        return None;
+    }
+    Some((owner, name))
+}
+
+fn language_name(raw: &str) -> &'static str {
+    match raw.to_ascii_lowercase().as_str() {
+        "vyper" => "vyper",
+        "stylus" | "stylus_rust" => "stylus_rust",
+        "yul" => "yul",
+        _ => "solidity",
+    }
+}
+
+fn vyper_file(payload: &Value) -> String {
+    payload["sources"]
+        .as_object()
+        .and_then(|sources| sources.keys().find(|k| k.ends_with(".vy")).cloned())
+        .unwrap_or_else(|| "Contract.vy".into())
+}
+
+async fn proxy_payload(q: &Queries, address: &Address) -> Result<Value, StatusCode> {
+    let pool = q.0.pool();
+    let mut info = crate::v2::address(pool, &crate::v2::bytes(&format!("{address:#x}"), 20)?)
+        .await
+        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+    crate::proxy::enrich_address(pool, &mut info).await;
+    let implementation = info["implementations"][0]["address_hash"]
+        .as_str()
+        .or_else(|| info["implementations"][0]["hash"].as_str())
+        .ok_or(StatusCode::UNPROCESSABLE_ENTITY)?;
+    let verified: Option<(String, Value, Value, String)> = sqlx::query_as(
+        "SELECT compiler, sources, abi, language FROM current_verifications WHERE address=$1",
+    )
+    .bind(crate::v2::bytes(implementation, 20)?)
+    .fetch_optional(pool)
+    .await
+    .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+    let (compiler, sources, abi, language) = verified.ok_or(StatusCode::UNPROCESSABLE_ENTITY)?;
+    let runtime: Vec<u8> = sqlx::query_scalar("SELECT runtime_code FROM current_contract_codes WHERE address=$1")
+        .bind(crate::v2::bytes(&format!("{address:#x}"), 20)?)
+        .fetch_optional(pool)
+        .await
+        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?
+        .ok_or(StatusCode::NOT_FOUND)?;
+    let source_map = sources
+        .as_object()
+        .map(|map| {
+            map.iter()
+                .map(|(k, v)| (k.clone(), json!(v["content"].as_str().unwrap_or(""))))
+                .collect::<serde_json::Map<_, _>>()
+        })
+        .unwrap_or_default();
+    Ok(json!({
+        "address": format!("{address:#x}"),
+        "language": language_name(&language),
+        "compiler": compiler,
+        "sources": source_map,
+        "abi": abi,
+        "settings": {"implementation": implementation, "proxy": true},
+        "deployed_bytecode": format!("0x{}", chainloom_chain::hex::encode(&runtime)),
+        "provider": "proxy-implementation"
+    }))
 }
 
 async fn compile(url: &str, token: &str, payload: Value) -> Result<(), String> {

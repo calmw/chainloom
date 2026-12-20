@@ -35,6 +35,20 @@ struct Submission {
     optimizer_runs: Option<u32>,
     compiler_version: Option<String>,
     evm_version: Option<String>,
+    #[serde(default)]
+    language: Option<String>,
+}
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RecordMatch {
+    address: Address,
+    language: String,
+    compiler: String,
+    sources: BTreeMap<String, String>,
+    abi: Value,
+    settings: Value,
+    deployed_bytecode: String,
+    provider: String,
 }
 
 pub async fn router(pool: PgPool, compiler: String, token: String) -> anyhow::Result<Router> {
@@ -67,6 +81,7 @@ pub async fn router(pool: PgPool, compiler: String, token: String) -> anyhow::Re
     Ok(Router::new()
         .route("/health/live", get(|| async { "ok" }))
         .route("/api/v1/verify", post(verify))
+        .route("/api/v1/record-match", post(record_match))
         .route("/api/v1/versions", get(versions))
         .route("/api/v1/contracts/{address}", get(lookup))
         .layer(DefaultBodyLimit::max(512 * 1024))
@@ -167,6 +182,13 @@ async fn verify(
     .await
     .map_err(|_| DB)?;
     let (block, runtime) = code.ok_or((StatusCode::NOT_FOUND, "no canonical code snapshot"))?;
+    let language = req.language.as_deref().unwrap_or("solidity");
+    if language.eq_ignore_ascii_case("vyper") {
+        return verify_vyper(&s, req, block, runtime).await;
+    }
+    if !language.eq_ignore_ascii_case("solidity") {
+        return Err((StatusCode::UNPROCESSABLE_ENTITY, "unsupported language"));
+    }
     let sources: Value = req
         .sources
         .into_iter()
@@ -221,7 +243,7 @@ async fn verify(
     }
     let hash = keccak256(&bytes);
     let saved=sqlx::query("INSERT INTO contract_verifications(address,code_hash,compiler,language,settings,sources,abi,provider)
- SELECT address,code_hash,$4,'Solidity',$5,$6,$7,'solc-exact' FROM current_contract_codes
+ SELECT address,code_hash,$4,'solidity',$5,$6,$7,'solc-exact' FROM current_contract_codes
  WHERE address=$1 AND block_hash=$2 AND code_hash=$3 ON CONFLICT DO NOTHING")
  .bind(req.address.as_slice()).bind(block).bind(hash.as_slice()).bind(selected.unwrap_or(s.version.as_str()))
  .bind(json!({"file":req.file,"contract":req.contract,"settings":settings})).bind(sources).bind(&artifact["abi"])
@@ -240,4 +262,111 @@ async fn verify(
     Ok(Json(
         json!({"match":"exact_runtime","code_hash":hash,"inserted":saved.rows_affected()==1}),
     ))
+}
+
+async fn verify_vyper(
+    s: &Service,
+    req: Submission,
+    block: Vec<u8>,
+    runtime: Vec<u8>,
+) -> Result<Json<Value>, Error> {
+    let source = req
+        .sources
+        .get(&req.file)
+        .cloned()
+        .ok_or((StatusCode::BAD_REQUEST, "invalid source selection"))?;
+    let compiler = std::env::var("VYPER_PATH").unwrap_or_else(|_| "vyper".into());
+    let mut child = Command::new(&compiler)
+        .args(["-f", "bytecode_runtime", "-"])
+        .env_clear()
+        .kill_on_drop(true)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|_| (StatusCode::BAD_GATEWAY, "vyper unavailable"))?;
+    let mut stdin = child.stdin.take().ok_or(INVALID)?;
+    stdin
+        .write_all(source.as_bytes())
+        .await
+        .map_err(|_| INVALID)?;
+    drop(stdin);
+    let output = timeout(Duration::from_secs(45), child.wait_with_output())
+        .await
+        .map_err(|_| (StatusCode::GATEWAY_TIMEOUT, "compiler timeout"))?
+        .map_err(|_| INVALID)?;
+    if !output.status.success() {
+        return Err((StatusCode::UNPROCESSABLE_ENTITY, "Vyper compilation failed"));
+    }
+    let text = String::from_utf8(output.stdout).map_err(|_| INVALID)?;
+    let bytes = hex::decode(text.trim().trim_start_matches("0x")).map_err(|_| INVALID)?;
+    if bytes.is_empty() || bytes != runtime {
+        return Err((StatusCode::UNPROCESSABLE_ENTITY, "runtime bytecode mismatch"));
+    }
+    let hash = keccak256(&bytes);
+    let sources: Value = req
+        .sources
+        .into_iter()
+        .map(|(k, v)| (k, json!({"content": v})))
+        .collect();
+    sqlx::query("INSERT INTO contract_verifications(address,code_hash,compiler,language,settings,sources,abi,provider)
+ SELECT address,code_hash,$4,'vyper',$5,$6,'[]'::jsonb,'vyper-exact' FROM current_contract_codes
+ WHERE address=$1 AND block_hash=$2 AND code_hash=$3 ON CONFLICT DO NOTHING")
+        .bind(req.address.as_slice())
+        .bind(block)
+        .bind(hash.as_slice())
+        .bind(req.compiler_version.as_deref().unwrap_or("vyper"))
+        .bind(json!({"file": req.file, "contract": req.contract}))
+        .bind(sources)
+        .execute(&s.pool)
+        .await
+        .map_err(|_| DB)?;
+    Ok(Json(json!({"match":"exact_runtime","code_hash":hash})))
+}
+
+async fn record_match(
+    State(s): State<Service>,
+    headers: HeaderMap,
+    Json(req): Json<RecordMatch>,
+) -> Result<Json<Value>, Error> {
+    if headers
+        .get("authorization")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.strip_prefix("Bearer "))
+        != Some(s.token.as_str())
+    {
+        return Err((StatusCode::UNAUTHORIZED, "authorization required"));
+    }
+    let bytes = hex::decode(req.deployed_bytecode.trim_start_matches("0x")).map_err(|_| INVALID)?;
+    let runtime: Option<Vec<u8>> =
+        sqlx::query_scalar("SELECT runtime_code FROM current_contract_codes WHERE address=$1")
+            .bind(req.address.as_slice())
+            .fetch_optional(&s.pool)
+            .await
+            .map_err(|_| DB)?;
+    let runtime = runtime.ok_or((StatusCode::NOT_FOUND, "no canonical code snapshot"))?;
+    if bytes.is_empty() || bytes != runtime {
+        return Err((StatusCode::UNPROCESSABLE_ENTITY, "runtime bytecode mismatch"));
+    }
+    let hash = keccak256(&bytes);
+    let sources: Value = req
+        .sources
+        .into_iter()
+        .map(|(k, v)| (k, json!({"content": v})))
+        .collect();
+    sqlx::query("INSERT INTO contract_verifications(address,code_hash,compiler,language,settings,sources,abi,provider)
+ SELECT address,code_hash,$3,$4,$5,$6,$7,$8 FROM current_contract_codes
+ WHERE address=$1 AND code_hash=$2 ON CONFLICT DO NOTHING")
+        .bind(req.address.as_slice())
+        .bind(hash.as_slice())
+        .bind(&req.compiler)
+        .bind(&req.language)
+        .bind(&req.settings)
+        .bind(sources)
+        .bind(&req.abi)
+        .bind(&req.provider)
+        .execute(&s.pool)
+        .await
+        .map_err(|_| DB)?;
+    Ok(Json(json!({"match":"exact_runtime","code_hash":hash})))
 }

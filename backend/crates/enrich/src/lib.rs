@@ -20,6 +20,7 @@ use tokio::{sync::Semaphore, task::JoinSet};
 use tokio_util::sync::CancellationToken;
 
 mod external;
+mod market;
 mod trace;
 type Lease = (i64, Vec<u8>, Vec<u8>, String, i64, String);
 pub async fn run(
@@ -33,8 +34,10 @@ pub async fn run(
         "wrong RPC chain"
     );
     let sources = Arc::new(external::Sources::new()?);
+    let market = Arc::new(market::Market::new()?);
     let node = Arc::new(node);
     let mut next_quote = tokio::time::Instant::now();
+    let mut next_history = tokio::time::Instant::now();
     let total = Arc::new(Semaphore::new(16));
     let limits = Arc::new(HashMap::from([
         ("native_balance", Arc::new(Semaphore::new(16))),
@@ -62,8 +65,26 @@ pub async fn run(
         .await?;
         ensure!(valid != Some(false), "wrong database chain");
         if valid == Some(true) && tokio::time::Instant::now() >= next_quote {
-            if sources.quote(&pool).await.is_err() {
+            if sources.rewards(&pool).await.is_err() {
+                tracing::warn!("reward config refresh failed");
+            }
+            let rpc = std::env::var("RPC_URL").ok();
+            if market.refresh_spot(&pool, rpc.as_deref()).await.is_err() {
                 tracing::warn!("market refresh failed");
+            }
+            if tokio::time::Instant::now() >= next_history {
+                if market.refresh_history(&pool).await.is_err() {
+                    tracing::warn!("market history refresh failed");
+                }
+                next_history = tokio::time::Instant::now() + Duration::from_secs(3600);
+            }
+            if sources.beacon_status(&pool).await.is_err() {
+                tracing::warn!("beacon deposit status refresh failed");
+            }
+            if let Ok(rpc) = std::env::var("RPC_URL")
+                && sources.blobs(&pool, &rpc).await.is_err()
+            {
+                tracing::warn!("blob body refresh failed");
             }
             next_quote = tokio::time::Instant::now() + Duration::from_secs(300);
         }

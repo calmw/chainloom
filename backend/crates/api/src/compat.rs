@@ -133,7 +133,7 @@ pub async fn scan(
   .bind(arg("date")).fetch_optional(p).await.map_err(v2::db)?.map(Value::String)
  }
  ("stats","getepoch")|("celo","getepoch")=>Some(json!({"epoch":null})),
- ("stats","ethprice")|("stats","coinprice")=>sqlx::query_scalar("SELECT jsonb_build_object('ethusd',closing_price::text,'ethusd_timestamp',extract(epoch FROM day::timestamp)::bigint::text) FROM native_market_history ORDER BY day DESC LIMIT 1").fetch_optional(p).await.map_err(v2::db)?,
+ ("stats","ethprice")|("stats","coinprice")=>sqlx::query_scalar("SELECT jsonb_build_object('ethusd',coalesce(q.coin_price,h.closing_price)::text,'ethusd_timestamp',extract(epoch FROM coalesce(q.coin_observed_at,h.observed_at,h.day::timestamp))::bigint::text) FROM market_quotes q LEFT JOIN LATERAL (SELECT closing_price,observed_at,day FROM native_market_history ORDER BY day DESC LIMIT 1) h ON true").fetch_optional(p).await.map_err(v2::db)?,
  ("stats","dailytx")|("stats","dailytransactions")=>{
   let items=sqlx::query_scalar::<_,Value>("SELECT jsonb_build_object('unixTimeStamp',extract(epoch FROM day)::bigint,'transactionCount',n) FROM (SELECT date_trunc('day',b.timestamp) AS day, count(*) AS n FROM blocks b JOIN canonical_transactions c ON c.block_hash=b.hash WHERE b.canonical GROUP BY 1 ORDER BY 1 DESC LIMIT 100) d").fetch_all(p).await.map_err(v2::db)?;
   Some(Value::Array(items))
@@ -146,7 +146,7 @@ pub async fn scan(
  ("stats","tokensupply")=>sqlx::query_scalar::<_,String>("SELECT total_supply::text FROM tokens WHERE contract=$1").bind(v2::bytes(arg("contractaddress"),20)?).fetch_optional(p).await.map_err(v2::db)?.map(Value::String),
  ("block","getblockreward")=>{
   let height=parse("blockno",-1)?;
-  sqlx::query_scalar("SELECT jsonb_build_object('blockNumber',height::text,'timeStamp',extract(epoch FROM timestamp)::bigint::text,'blockMiner',cl_hex(miner),'blockReward','0','uncles','[]'::jsonb,'uncleInclusionReward','0') FROM blocks WHERE canonical AND height=$1").bind(height).fetch_optional(p).await.map_err(v2::db)?
+  sqlx::query_scalar("SELECT jsonb_build_object('blockNumber',height::text,'timeStamp',extract(epoch FROM timestamp)::bigint::text,'blockMiner',cl_hex(miner),'blockReward',coalesce(block_reward_parts(hash)->>'miner_reward','0'),'uncles',coalesce((SELECT jsonb_agg(jsonb_build_object('unclePosition',uncle_index::text,'miner',item->>'miner','blockreward',(block_static_reward(height)/32)::text) ORDER BY uncle_index) FROM uncle_headers WHERE inclusion_hash=blocks.hash),'[]'::jsonb),'uncleInclusionReward',coalesce(block_reward_parts(hash)->>'uncle_reward','0')) FROM blocks WHERE canonical AND height=$1").bind(height).fetch_optional(p).await.map_err(v2::db)?
  }
  ("block","getblockcountdown")=>{
   let height=parse("blockno",0)?;
@@ -176,6 +176,16 @@ pub async fn scan(
   Some(Value::Array(items))
  }
  ("token","bridgedtokenlist")=>Some(json!([])),
+ ("contract","verifyproxycontract")=>{
+  crate::verify::verify_proxy_now(&q, arg("address")).await?;
+  Some(Value::String(arg("address").to_ascii_lowercase()))
+ }
+ ("contract","checkproxyverification")=>{
+  let key=arg("guid").if_empty(arg("address"));
+  let verified:bool=sqlx::query_scalar("SELECT exists(SELECT FROM current_verifications WHERE address=$1)")
+   .bind(v2::bytes(key,20)?).fetch_one(p).await.map_err(v2::db)?;
+  Some(Value::String(if verified {"The proxy implementation is verified.".into()} else {"Verification in progress".into()}))
+ }
  ("contract","checkverifystatus")=>{
   let guid=arg("guid");
   let verified:bool=sqlx::query_scalar("SELECT exists(SELECT FROM current_verifications WHERE address=$1)")

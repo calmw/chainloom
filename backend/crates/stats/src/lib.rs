@@ -11,6 +11,7 @@ use sqlx::PgPool;
 pub fn router(pool: PgPool) -> Router {
     Router::new()
         .route("/health/live", get(|| async { "ok" }))
+        .route("/api/v1/docs/swagger.yaml", get(swagger))
         .route("/api/v1/stats/daily", get(daily))
         .route("/api/v1/counters", get(counters))
         .route("/api/v1/lines", get(lines))
@@ -18,6 +19,12 @@ pub fn router(pool: PgPool) -> Router {
         .route("/api/v1/pages/main", get(main_page))
         .route("/api/v1/pages/transactions", get(tx_page))
         .route("/api/v1/pages/contracts", get(contract_page))
+        .layer(
+            tower_http::cors::CorsLayer::new()
+                .allow_origin(tower_http::cors::Any)
+                .allow_methods([axum::http::Method::GET])
+                .allow_headers(tower_http::cors::Any),
+        )
         .with_state(pool)
 }
 
@@ -30,6 +37,15 @@ struct Range {
     resolution: Option<String>,
     from: Option<String>,
     to: Option<String>,
+}
+async fn swagger() -> impl axum::response::IntoResponse {
+    (
+        [(
+            axum::http::header::CONTENT_TYPE,
+            "application/yaml; charset=utf-8",
+        )],
+        include_str!("swagger.yaml"),
+    )
 }
 async fn daily(
     State(pool): State<PgPool>,
@@ -68,16 +84,41 @@ async fn counters(State(pool): State<PgPool>) -> Result<Json<Value>, StatusCode>
         counter("txns24h","Transactions 24h",s["transactions_today"].as_str().unwrap_or("0").into(),None,"UTC day")
     ]})))
 }
+fn chart(id: &str, title: &str, description: &str, units: Option<&str>) -> Value {
+    json!({"id":id,"title":title,"description":description,"units":units,"resolutions":["DAY","WEEK","MONTH"]})
+}
 fn charts() -> Value {
     json!({"sections":[
+        {"id":"accounts","title":"Accounts","charts":[
+            chart("accountsGrowth","Accounts growth","Cumulative accounts per period",None),
+            chart("activeAccounts","Active accounts","Active accounts per period",None),
+            chart("newAccounts","New accounts","New accounts per period",None)
+        ]},
         {"id":"transactions","title":"Transactions","charts":[
-            {"id":"newTxns","title":"Daily transactions","description":"Canonical transactions per UTC day","units":null,"resolutions":["DAY","WEEK","MONTH"]},
-            {"id":"txnsFee","title":"Transaction fees","description":"Fees paid per UTC day","units":"wei","resolutions":["DAY"]},
-            {"id":"averageTxnFee","title":"Average fee","description":"Average fee per UTC day","units":"wei","resolutions":["DAY"]}
+            chart("averageTxnFee","Average transaction fee","Average fee per period",Some("wei")),
+            chart("newTxns","New transactions","New transactions per period",None),
+            chart("txnsFee","Transaction fees","Fees paid per period",Some("wei")),
+            chart("txnsGrowth","Transactions growth","Cumulative transactions",None),
+            chart("txnsSuccessRate","Transactions success rate","Successful transactions rate per period",None)
         ]},
         {"id":"blocks","title":"Blocks","charts":[
-            {"id":"newBlocks","title":"Daily blocks","description":"Canonical blocks per UTC day","units":null,"resolutions":["DAY","WEEK","MONTH"]},
-            {"id":"gasUsedGrowth","title":"Gas used","description":"Gas used per UTC day","units":null,"resolutions":["DAY"]}
+            chart("averageBlockRewards","Average block rewards","Average miner reward per period",Some("wei")),
+            chart("averageBlockSize","Average block size","Average block size in bytes",Some("Bytes")),
+            chart("newBlocks","New blocks","New blocks per period",None)
+        ]},
+        {"id":"tokens","title":"Tokens","charts":[
+            chart("newNativeCoinTransfers","New native transfers","Native coin transfers per period",None)
+        ]},
+        {"id":"gas","title":"Gas","charts":[
+            chart("averageGasLimit","Average gas limit","Average gas limit per block",None),
+            chart("averageGasPrice","Average gas price","Average gas price per period",Some("Gwei")),
+            chart("gasUsedGrowth","Gas used growth","Cumulative gas used",None)
+        ]},
+        {"id":"contracts","title":"Contracts","charts":[
+            chart("newContracts","New contracts","New contracts per period",None),
+            chart("contractsGrowth","Contracts growth","Cumulative contracts",None),
+            chart("newVerifiedContracts","New verified contracts","New verified contracts per period",None),
+            chart("verifiedContractsGrowth","Verified contracts growth","Cumulative verified contracts",None)
         ]}
     ]})
 }

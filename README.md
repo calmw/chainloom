@@ -2,7 +2,9 @@
 
 用 Rust、Axum、Alloy 和 SQLx 实现的单链 EVM 区块浏览器。索引器优先追到链头，同时从新到旧补齐历史。前端沿用仓库内的 Blockscout Next.js 工程。
 
-**当前可用**　首页、区块、交易、地址、代币、搜索、高级筛选和热门合约所需的 REST v2 查询，按链上位置翻页的转账与日志，Phoenix 实时推送，Stats 前端图表，本地账户登录，以及经 API 转发的 Solidity 源码验证。接口为部分兼容，部署前请查阅[接口范围和已知限制](docs/15-前端联调与接口兼容.md)。升级已有数据库时执行迁移到 0033，并重新运行 deploy/grants.sql。API 在 `/metrics` 提供内网 Prometheus 指标，包括进程、容器和机器资源。
+**官方对照基线**（接口与页面行为）：[blockscout/blockscout **v12.2.0**](https://github.com/blockscout/blockscout/releases/tag/v12.2.0) @ `3326adf`、[blockscout/frontend](https://github.com/blockscout/frontend) @ `16ca2b2`、[blockscout/blockscout-rs](https://github.com/blockscout/blockscout-rs)（stats **v2.20.1**）@ `a869150`、[blockscout/swaggers](https://github.com/blockscout/swaggers)（OpenAPI **12.2.0/default**）@ `9881ea3`。本地快照路径与说明见 [文档导航 · 阅读基线](docs/文档导航.md#阅读基线官方对照仓库与版本)。
+
+**当前可用**　首页、区块、交易、地址、代币、搜索、高级筛选和热门合约所需的 REST v2 查询，按链上位置翻页的转账与日志，Phoenix 实时推送，Stats 前端图表，本地账户登录，以及经 API 转发的 Solidity 源码验证。接口为部分兼容，部署前请查阅[接口范围和已知限制](docs/15-前端联调与接口兼容.md)。升级已有数据库时执行迁移到 0037，并重新运行 deploy/grants.sql。API 在 `/metrics` 提供内网 Prometheus 指标，包括进程、容器和机器资源。
 
 [State Changes 配置与回归](docs/21-State%20Changes%20性能实测.md) · [数据库性能与复测](docs/16-大数据量数据库与接口性能方案.md) · [Swagger 核对与补全范围](docs/17-官方接口核对与补全范围.md)
 
@@ -90,7 +92,7 @@ Indexer 进程只负责调度。扫链、校验和入库拆在相邻 crate，不
 | 开关 | 能力 |
 | --- | --- |
 | INDEX_NATIVE_BALANCES / INDEX_TOKEN_BALANCES | 采样涉及地址的原生币和代币余额 |
-| MARKET_URL / IPFS_GATEWAY | 可选行情源与 IPFS 网关，默认关闭，需迁移至 0016 并更新角色授权 |
+| MARKET_NATIVE_COIN_SOURCE / MARKET_URL / IPFS_GATEWAY | 可选行情主源、custom 报价与 IPFS 网关，默认关闭。填写方法见[行情源配置](docs/24-行情源配置.md)，需迁移至 0037 并更新角色授权 |
 | INDEX_ERC20_METADATA / INDEX_NFT_URI | ERC-20 元数据、ERC-721 / 1155 URI 和内嵌 JSON |
 | INDEX_TRACES | callTracer 内部调用及原始调用树 |
 | INDEX_PENDING / INDEX_UNCLES | 节点待打包快照及叔块头 |

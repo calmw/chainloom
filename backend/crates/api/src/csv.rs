@@ -89,14 +89,36 @@ pub async fn load(pool: &PgPool, path: &str, params: &Params) -> Result<V, v2::E
             .map_err(v2::db)?
         }
         ["advanced-filters"] => {
-            sqlx::query_scalar(
-                "SELECT item FROM (SELECT height, tx_index, log_index, batch_index, item FROM explorer_transfers WHERE ($1::bigint IS NULL OR height>=$1) AND ($2::bigint IS NULL OR height<=$2) UNION ALL SELECT x.height, x.tx_index, 0, 0, jsonb_build_object('type','coin_transfer','timestamp',x.timestamp,'block_number',x.height,'transaction_hash',x.item->>'hash','from',x.item->'from','to',x.item->'to','value',x.item->>'value','token',null,'method',x.item->>'method','fee',x.item->'fee') FROM explorer_txs x WHERE (x.item->>'value')::numeric>0 AND ($1::bigint IS NULL OR x.height>=$1) AND ($2::bigint IS NULL OR x.height<=$2)) s ORDER BY height DESC, tx_index DESC, log_index DESC, batch_index DESC LIMIT 10000",
-            )
-            .bind(from_block)
-            .bind(to_block)
-            .fetch_all(pool)
-            .await
-            .map_err(v2::db)?
+            let mut filters = params.clone();
+            if !filters.contains_key("age_from")
+                && let Some(height) = from_block
+            {
+                let ts: Option<String> = sqlx::query_scalar(
+                    "SELECT timestamp::text FROM blocks WHERE canonical AND height>=$1 ORDER BY height LIMIT 1",
+                )
+                .bind(height)
+                .fetch_optional(pool)
+                .await
+                .map_err(v2::db)?;
+                if let Some(ts) = ts {
+                    filters.insert("age_from".into(), ts);
+                }
+            }
+            if !filters.contains_key("age_to")
+                && let Some(height) = to_block
+            {
+                let ts: Option<String> = sqlx::query_scalar(
+                    "SELECT timestamp::text FROM blocks WHERE canonical AND height<=$1 ORDER BY height DESC LIMIT 1",
+                )
+                .bind(height)
+                .fetch_optional(pool)
+                .await
+                .map_err(v2::db)?;
+                if let Some(ts) = ts {
+                    filters.insert("age_to".into(), ts);
+                }
+            }
+            v2::advanced_items(pool, &filters, 10000).await?
         }
         _ => return Err(axum::http::StatusCode::NOT_FOUND),
     };
@@ -375,7 +397,7 @@ fn log_row(row: &V) -> Vec<String> {
 
 fn filter_row(row: &V) -> Vec<String> {
     vec![
-        text(&row["transaction_hash"]),
+        text(row.get("hash").unwrap_or(&row["transaction_hash"])),
         text(&row["type"]),
         text(&row["method"]),
         text(&row["timestamp"]),
@@ -389,7 +411,7 @@ fn filter_row(row: &V) -> Vec<String> {
         text(&row["total"]["value"]),
         text(&row["total"]["token_id"]),
         text(&row["block_number"]),
-        text(&row["fee"]["value"]),
+        text(if row["fee"].is_object() { &row["fee"]["value"] } else { &row["fee"] }),
         String::new(),
         String::new(),
         String::new(),

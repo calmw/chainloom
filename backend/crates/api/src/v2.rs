@@ -24,6 +24,20 @@ pub fn db(e: sqlx::Error) -> StatusCode {
 pub fn bytes(s: &str, n: usize) -> Result<Vec<u8>, StatusCode> {
     hex::decode(s).ok().filter(|b| b.len() == n).ok_or(INVALID)
 }
+fn tx_type_filter(raw: &str) -> bool {
+    raw.is_empty()
+        || raw.split(',').all(|kind| {
+            matches!(
+                kind,
+                "blob_transaction"
+                    | "coin_transfer"
+                    | "contract_call"
+                    | "contract_creation"
+                    | "token_transfer"
+                    | "token_creation"
+            )
+        })
+}
 pub async fn stats(p: &PgPool) -> Result<V, StatusCode> {
     let mut body: V = sqlx::query_scalar(include_str!("sql/stats.sql"))
         .fetch_one(p)
@@ -177,6 +191,132 @@ fn export_csv(out: String) -> Response {
     )
         .into_response()
 }
+pub fn method_filters(raw: &str) -> Result<Vec<Vec<u8>>, StatusCode> {
+    Ok(raw
+        .split(',')
+        .filter_map(|v| bytes(v.trim(), 4).ok())
+        .take(20)
+        .collect())
+}
+pub async fn resolved_methods(p: &PgPool, params: &Params) -> Result<Vec<Vec<u8>>, StatusCode> {
+    let mut ids = method_filters(params.get("methods").map(String::as_str).unwrap_or(""))?;
+    let names_raw = params.get("methods_names").map(String::as_str).unwrap_or("");
+    if !names_raw.is_empty() {
+        let names = method_names(p).await?;
+        for name in names_raw
+            .split(',')
+            .map(|v| v.trim().to_ascii_lowercase())
+            .filter(|v| !v.is_empty())
+        {
+            for (id, method) in &names {
+                if method.eq_ignore_ascii_case(&name)
+                    && let Ok(selector) = bytes(id, 4)
+                    && !ids.iter().any(|existing| existing == &selector)
+                {
+                    ids.push(selector);
+                }
+            }
+        }
+    }
+    ids.truncate(20);
+    Ok(ids)
+}
+async fn advanced_search_params(p: &PgPool, params: &Params) -> Result<V, StatusCode> {
+    let names = method_names(p).await?;
+    let mut methods = serde_json::Map::new();
+    for selector in resolved_methods(p, params).await? {
+        let id = format!("0x{}", hex::encode(&selector));
+        methods.insert(
+            id.clone(),
+            json!(names.get(&id).cloned().unwrap_or_default()),
+        );
+    }
+    let mut tokens = serde_json::Map::new();
+    for key in [
+        "token_contract_address_hashes_to_include",
+        "token_contract_address_hashes_to_exclude",
+    ] {
+        let raw = params.get(key).map(String::as_str).unwrap_or("");
+        for part in raw
+            .split(',')
+            .map(str::trim)
+            .filter(|v| !v.is_empty() && !v.eq_ignore_ascii_case("native"))
+        {
+            let Ok(addr) = bytes(part, 20) else {
+                continue;
+            };
+            if let Some(item) = sqlx::query_scalar::<_, V>(
+                "SELECT item FROM explorer_tokens WHERE contract=$1",
+            )
+            .bind(&addr)
+            .fetch_optional(p)
+            .await
+            .map_err(db)?
+            {
+                tokens.insert(format!("0x{}", hex::encode(&addr)), item);
+            }
+        }
+    }
+    Ok(json!({"methods": methods, "tokens": tokens}))
+}
+pub async fn advanced_items(
+    p: &PgPool,
+    params: &Params,
+    limit: i64,
+) -> Result<Vec<V>, StatusCode> {
+    let parse = |key: &str, native: bool| -> Result<Vec<Vec<u8>>, ErrCode> {
+        let raw = params.get(key).map(String::as_str).unwrap_or("");
+        if raw.is_empty() {
+            return Ok(vec![]);
+        }
+        raw.split(',')
+            .map(|v| {
+                if native && v.trim().eq_ignore_ascii_case("native") {
+                    Ok(Vec::new())
+                } else {
+                    bytes(v.trim(), 20)
+                }
+            })
+            .collect()
+    };
+    sqlx::query_scalar(include_str!("sql/advanced_feed.sql"))
+        .bind(params.get("age_from").map(String::as_str))
+        .bind(params.get("age_to").map(String::as_str))
+        .bind(
+            params
+                .get("transaction_types")
+                .map(|v| v.to_ascii_uppercase())
+                .unwrap_or_default(),
+        )
+        .bind(parse("from_address_hashes_to_include", false)?)
+        .bind(parse("token_contract_address_hashes_to_include", true)?)
+        .bind(i64::MAX)
+        .bind(i32::MAX)
+        .bind(i32::MAX)
+        .bind(i32::MAX)
+        .bind(i32::MAX)
+        .bind(limit)
+        .bind(0_i64)
+        .bind(parse("to_address_hashes_to_include", false)?)
+        .bind(parse("from_address_hashes_to_exclude", false)?)
+        .bind(parse("to_address_hashes_to_exclude", false)?)
+        .bind(parse("token_contract_address_hashes_to_exclude", true)?)
+        .bind(
+            params
+                .get("address_relation")
+                .is_some_and(|v| v.eq_ignore_ascii_case("and")),
+        )
+        .bind(
+            params
+                .get("address")
+                .map(|v| bytes(v, 20))
+                .transpose()?,
+        )
+        .bind(resolved_methods(p, params).await?)
+        .fetch_all(p)
+        .await
+        .map_err(db)
+}
 fn number(s: &str) -> Result<i64, StatusCode> {
     s.parse::<i64>().ok().filter(|n| *n >= 0).ok_or(INVALID)
 }
@@ -293,14 +433,11 @@ pub async fn get(p: &PgPool, path: &str, params: &Params, csv: bool) -> Result<V
     let mut list = match route {
         ["stats", "charts", "market"] => {
             return one!(
-                "SELECT jsonb_build_object('chart_data',coalesce(jsonb_agg(jsonb_build_object('date',day,'closing_price',closing_price::text,'market_cap',market_cap::text) ORDER BY day DESC),'[]')) FROM native_market_history WHERE day BETWEEN current_date-30 AND current_date"
+                "SELECT jsonb_build_object('chart_data',coalesce(jsonb_agg(jsonb_build_object('date',day,'closing_price',closing_price::text,'market_cap',market_cap::text,'tvl',tvl::text) ORDER BY day DESC),'[]')) FROM native_market_history WHERE day BETWEEN (now() AT TIME ZONE 'UTC')::date-365 AND (now() AT TIME ZONE 'UTC')::date"
             );
         }
-        ["transactions", _, "raw-trace"] => {
-            return one!(
-                "SELECT jsonb_build_array(root) FROM call_traces JOIN canonical_transactions USING(block_hash,tx_index) WHERE tx_hash=$1",
-                a
-            );
+        ["transactions", hash, "raw-trace"] => {
+            return crate::standard::raw_trace(p, hash).await;
         }
         ["proxy", "account-abstraction", "operations", hash] => {
             return one!(
@@ -319,7 +456,9 @@ pub async fn get(p: &PgPool, path: &str, params: &Params, csv: bool) -> Result<V
                 "SELECT item FROM explorer_operations WHERE ($1 IS NULL OR sender=$1) AND ($3 IS NULL OR tx_hash=decode($3,'hex')) ORDER BY height DESC,log_index DESC"
             )
         }
-        ["config","indexer"]=>return one!("SELECT jsonb_build_object('indexer_enabled',exists(select from chain_state),'block_reward_fetcher_enabled',false,'internal_transactions_fetcher_enabled',exists(select from explorer_counts where kind='trace' and total>0),'pending_transactions_fetcher_enabled',exists(select from pending_payload where observed_at>now()-interval '30 seconds'))"),
+        ["config","indexer"]=>return one!(
+            "SELECT jsonb_build_object('indexer_enabled',exists(select from chain_state),'block_reward_fetcher_enabled',true,'internal_transactions_fetcher_enabled',exists(select from explorer_counts where kind='trace' and total>0),'pending_transactions_fetcher_enabled',exists(select from pending_payload where observed_at>now()-interval '30 seconds'),'token_instance_retry_fetcher_enabled',exists(select from jobs where kind in ('nft_uri','nft_metadata') and state in ('queued','leased')),'token_instance_sanitize_fetcher_enabled',exists(select from jobs where kind='nft_metadata'))"
+        ),
         ["blocks",_,"countdown"]=>return one!("WITH recent AS (SELECT height,timestamp FROM blocks WHERE canonical ORDER BY height DESC LIMIT 101) SELECT jsonb_build_object('countdown_block_number',$1::bigint::text,'current_block_number',max(height)::text,'remaining_blocks_count',greatest(0,$1-max(height))::text,'estimated_time_in_seconds',round(greatest(0,$1-max(height))*extract(epoch FROM max(timestamp)-min(timestamp))/nullif(max(height)-min(height),0))::text) FROM recent HAVING count(*)>0",h),
         ["stats"] => return stats(p).await,
         ["main-page", "indexing-status"] => return status(p).await,
@@ -331,9 +470,10 @@ pub async fn get(p: &PgPool, path: &str, params: &Params, csv: bool) -> Result<V
             return Ok(json!({
                 "solidity_evm_versions":["default","prague","cancun","shanghai","paris","london","berlin","istanbul","petersburg","constantinople","byzantium"],
                 "solidity_compiler_versions": compiler_versions().await,
-                "vyper_compiler_versions":[],
-                "verification_options":["flattened-code","standard-input"],
-                "vyper_evm_versions":[],
+                "vyper_compiler_versions":["0.3.10","0.4.0"],
+                "verification_options":["flattened-code","standard-input","multi-part","sourcify","vyper-code","vyper-multi-part","vyper-standard-input","stylus-github-repository","proxy"],
+                "stylus_compiler_versions":["0.6.0"],
+                "vyper_evm_versions":["default","prague","cancun","shanghai","paris"],
                 "is_rust_verifier_microservice_enabled":true,
                 "license_types":{"none":1,"unlicense":2,"mit":3,"gnu_gpl_v2":4,"gnu_gpl_v3":5,"gnu_lgpl_v2_1":6,"gnu_lgpl_v3":7,"bsd_2_clause":8,"bsd_3_clause":9,"mpl_2_0":10,"osl_3_0":11,"apache_2_0":12,"gnu_agpl_v3":13,"bsl_1_1":14}
             }));
@@ -356,7 +496,9 @@ pub async fn get(p: &PgPool, path: &str, params: &Params, csv: bool) -> Result<V
         ["config", "backend-version"] => {
             return Ok(json!({"backend_version":env!("CARGO_PKG_VERSION")}));
         }
-        ["config", "smart-contracts", "languages"] => return Ok(json!(["solidity"])),
+        ["config", "smart-contracts", "languages"] => {
+            return Ok(json!({"languages":["solidity","vyper","stylus_rust"]}));
+        }
         ["stats", "charts", "transactions"] => {
             return one!(
                 "SELECT jsonb_build_object('chart_data',coalesce(jsonb_agg(x ORDER BY date DESC),'[]')) FROM (SELECT day AS date,transactions AS transactions_count FROM canonical_days WHERE blocks>0 AND day BETWEEN (now() AT TIME ZONE 'UTC')::date-30 AND (now() AT TIME ZONE 'UTC')::date)x"
@@ -399,7 +541,7 @@ pub async fn get(p: &PgPool, path: &str, params: &Params, csv: bool) -> Result<V
         }
         ["main-page", "transactions"] => {
             return Ok(V::Array(
-                sqlx::query_scalar(include_str!("sql/feed.sql")).bind(i64::MAX).bind(i32::MAX).bind(false).bind(6_i64).bind(0_i64)
+                sqlx::query_scalar(include_str!("sql/feed.sql")).bind(i64::MAX).bind(i32::MAX).bind(false).bind(6_i64).bind(0_i64).bind("").bind("").bind(Option::<Vec<u8>>::None)
                 .fetch_all(p)
                 .await
                 .map_err(db)?,
@@ -433,8 +575,28 @@ pub async fn get(p: &PgPool, path: &str, params: &Params, csv: bool) -> Result<V
             rows!("SELECT item FROM explorer_pending ORDER BY hash")
         }
         ["transactions"] => {
-            if !matches!(param("type"),""|"blob_transaction")||!matches!(param("filter"),""|"validated"){return Err(INVALID)}
-            sqlx::query_scalar(include_str!("sql/feed.sql")).bind(before).bind(position).bind(param("type")=="blob_transaction").bind(limit+1).bind(offset).fetch_all(p).await.map_err(db)?
+            if !tx_type_filter(param("type"))
+                || !matches!(param("filter"),""|"validated"|"failed"|"success")
+            {
+                return Err(INVALID);
+            }
+            let method = if param("method").is_empty() {
+                None
+            } else {
+                Some(bytes(param("method"), 4)?)
+            };
+            sqlx::query_scalar(include_str!("sql/feed.sql"))
+                .bind(before)
+                .bind(position)
+                .bind(param("type") == "blob_transaction")
+                .bind(limit + 1)
+                .bind(offset)
+                .bind(param("type"))
+                .bind(param("filter"))
+                .bind(method)
+                .fetch_all(p)
+                .await
+                .map_err(db)?
         }
         ["transactions", _] | ["transactions", _, "preview"] => {
             let mut tx = one!(
@@ -614,6 +776,7 @@ pub async fn get(p: &PgPool, path: &str, params: &Params, csv: bool) -> Result<V
                 .bind(parse("token_contract_address_hashes_to_exclude",true)?)
                 .bind(param("address_relation").eq_ignore_ascii_case("and"))
                 .bind(params.get("address").map(|v|bytes(v,20)).transpose()?)
+                .bind(resolved_methods(p, params).await?)
                 .fetch_all(p)
                 .await
                 .map_err(db)?
@@ -795,12 +958,12 @@ pub async fn get(p: &PgPool, path: &str, params: &Params, csv: bool) -> Result<V
         }
         ["smart-contracts", _] => {
             return one!(
-                "SELECT jsonb_build_object('address_hash',cl_hex(c.address),'deployed_bytecode',cl_hex(c.runtime_code),'abi',v.abi,'is_verified',v.abi IS NOT NULL,'compiler_version',v.compiler,'language',v.language,'name',v.settings->>'contract','file_path',v.settings->>'file','source_code',v.sources->(v.settings->>'file')->>'content','additional_sources',coalesce((SELECT jsonb_agg(jsonb_build_object('file_path',key,'source_code',value->>'content')) FROM jsonb_each(coalesce(v.sources,'{}'::jsonb)) WHERE key<>coalesce(v.settings->>'file','')),'[]'::jsonb),'can_be_visualized_via_sol2uml',v.sources IS NOT NULL,'compiler_settings',v.settings->'settings','optimization_enabled',(v.settings->'settings'->'optimizer'->>'enabled')::boolean,'optimization_runs',(v.settings->'settings'->'optimizer'->>'runs')::int,'evm_version',v.settings->'settings'->>'evmVersion','constructor_args',CASE WHEN v.abi IS NOT NULL THEN cl_hex(solidity_constructor_args(contract_creation_input(c.address))) END,'verified_at',v.verified_at) FROM current_contract_codes c LEFT JOIN current_verifications v USING(address,code_hash) WHERE c.address=$1",
+                "SELECT jsonb_build_object('address_hash',cl_hex(c.address),'deployed_bytecode',cl_hex(c.runtime_code),'abi',v.abi,'is_verified',v.abi IS NOT NULL,'compiler_version',v.compiler,'language',CASE lower(coalesce(v.language,'')) WHEN 'vyper' THEN 'vyper' WHEN 'stylus' THEN 'stylus_rust' WHEN 'stylus_rust' THEN 'stylus_rust' WHEN '' THEN NULL ELSE 'solidity' END,'is_verified_via_sourcify',v.provider='sourcify','sourcify_repo_url',CASE WHEN v.provider='sourcify' THEN 'https://repo.sourcify.dev/contracts/full_match/'||(SELECT chain_id::text FROM chain_state)||'/'||cl_hex(c.address)||'/' END,'name',v.settings->>'contract','file_path',v.settings->>'file','source_code',v.sources->(v.settings->>'file')->>'content','additional_sources',coalesce((SELECT jsonb_agg(jsonb_build_object('file_path',key,'source_code',value->>'content')) FROM jsonb_each(coalesce(v.sources,'{}'::jsonb)) WHERE key<>coalesce(v.settings->>'file','')),'[]'::jsonb),'can_be_visualized_via_sol2uml',v.sources IS NOT NULL,'compiler_settings',v.settings->'settings','optimization_enabled',(v.settings->'settings'->'optimizer'->>'enabled')::boolean,'optimization_runs',(v.settings->'settings'->'optimizer'->>'runs')::int,'evm_version',v.settings->'settings'->>'evmVersion','constructor_args',CASE WHEN v.abi IS NOT NULL THEN cl_hex(solidity_constructor_args(contract_creation_input(c.address))) END,'creation_bytecode',cl_hex(contract_creation_input(c.address)),'creation_status',CASE WHEN octet_length(c.runtime_code)=0 THEN 'selfdestructed' WHEN EXISTS(SELECT FROM receipts r JOIN canonical_transactions i USING(block_hash,tx_index) WHERE r.contract_address=c.address AND r.status=0) THEN 'failed' ELSE 'success' END,'verified_at',v.verified_at) FROM current_contract_codes c LEFT JOIN current_verifications v USING(address,code_hash) WHERE c.address=$1",
                 a
             );
         }
         ["smart-contracts"] => rows!(
-            "SELECT jsonb_build_object('address',cl_address(address)||jsonb_build_object('name',settings->>'contract'),'name',settings->>'contract','compiler_version',compiler,'language',language,'optimization_enabled',coalesce((settings->'settings'->'optimizer'->>'enabled')::boolean,false),'has_constructor_args',solidity_constructor_args(contract_creation_input(address)) IS NOT NULL,'verified_at',verified_at) FROM current_verifications ORDER BY verified_at DESC,address"
+            "SELECT jsonb_build_object('address',cl_address(address)||jsonb_build_object('name',settings->>'contract'),'name',settings->>'contract','compiler_version',compiler,'language',CASE lower(language) WHEN 'vyper' THEN 'vyper' WHEN 'stylus' THEN 'stylus_rust' WHEN 'stylus_rust' THEN 'stylus_rust' ELSE 'solidity' END,'optimization_enabled',coalesce((settings->'settings'->'optimizer'->>'enabled')::boolean,false),'has_constructor_args',solidity_constructor_args(contract_creation_input(address)) IS NOT NULL,'verified_at',verified_at) FROM current_verifications WHERE ($5='' OR strpos(lower(coalesce(settings->>'contract','')),lower($5))>0 OR strpos(cl_hex(address),lower($5))>0) AND ($4='' OR lower(language)=lower($4) OR ($4 IN ('stylus','stylus_rust') AND lower(language) IN ('stylus','stylus_rust')) OR ($4='solidity' AND lower(language)='solidity')) ORDER BY verified_at DESC,address"
         ),
         _ => return Err(MISS),
     };
@@ -835,7 +998,11 @@ pub async fn get(p: &PgPool, path: &str, params: &Params, csv: bool) -> Result<V
         }
         else{json!({"offset":offset+limit,"items_count":offset+limit})}
     });
-    Ok(json!({"items":list,"next_page_params":next}))
+    let mut body = json!({"items":list,"next_page_params":next});
+    if matches!(route, ["advanced-filters"]) {
+        body["search_params"] = advanced_search_params(p, params).await?;
+    }
+    Ok(body)
 }
 
 static VERSIONS: std::sync::LazyLock<crate::cache::Managed<(), Vec<String>>> =
@@ -913,30 +1080,51 @@ async fn fetch_compiler_versions() -> Result<Vec<String>, ()> {
 }
 
 async fn methods(p: &PgPool, q: &str) -> Result<V, StatusCode> {
-    let rows: Vec<(Vec<u8>, i64)> = sqlx::query_as(
-        "SELECT substring(t.input,1,4), count(*) FROM transactions t JOIN canonical_transactions i USING(tx_hash) WHERE length(t.input)>=4 GROUP BY 1 ORDER BY 2 DESC, 1 LIMIT 100",
-    )
-    .fetch_all(p)
-    .await
-    .map_err(db)?;
     let names = method_names(p).await?;
     let query = q.trim().to_ascii_lowercase();
+    if query.is_empty() {
+        return Ok(V::Array(
+            [
+                ("0xa9059cbb", "transfer"),
+                ("0xa0712d68", "mint"),
+                ("0x095ea7b3", "approve"),
+                ("0x40993b26", "buy"),
+                ("0x3593564c", "execute"),
+                ("0x3ccfd60b", "withdraw"),
+                ("0xd0e30db0", "deposit"),
+                ("0x0a19b14a", "trade"),
+                ("0x4420e486", "register"),
+                ("0x5f575529", "swap"),
+                ("0xd9627aa4", "sellToUniswap"),
+                ("0xe9e05c42", "depositTransaction"),
+                ("0x23b872dd", "transferFrom"),
+                ("0xa22cb465", "setApprovalForAll"),
+                ("0x2e7ba6ef", "claim"),
+                ("0x0502b1c5", "unoswap"),
+                ("0xb2267a7b", "sendMessage"),
+                ("0x9871efa4", "unxswapByOrderId"),
+                ("0xbf6eac2f", "stake"),
+                ("0x3ce33bff", "bridge"),
+                ("0xeb672419", "requestL2Transaction"),
+                ("0xe449022e", "uniswapV3Swap"),
+                ("0x0162e2d0", "swapETHForExactTokens"),
+            ]
+            .into_iter()
+            .map(|(method_id, name)| json!({"method_id": method_id, "name": name}))
+            .collect(),
+        ));
+    }
     let mut items = Vec::new();
-    for (selector, _) in rows {
-        let id = format!("0x{}", hex::encode(&selector));
-        let name = names.get(&id).cloned().unwrap_or_default();
-        if query.is_empty()
-            || id.contains(query.trim_start_matches("0x"))
-            || name.to_ascii_lowercase().contains(&query)
-        {
-            items.push(json!({"id": id, "name": name}));
+    for (id, name) in &names {
+        if id.contains(query.trim_start_matches("0x")) || name.to_ascii_lowercase() == query {
+            items.push(json!({"method_id": id, "name": name}));
         }
     }
     if items.is_empty() && query.starts_with("0x") && query.len() == 10 {
-        items.push(json!({"id": query, "name": names.get(&query).cloned().unwrap_or_default()}));
+        items.push(json!({"method_id": query, "name": ""}));
     }
     items.truncate(20);
-    Ok(json!({"items": items}))
+    Ok(V::Array(items))
 }
 
 async fn method_names(p: &PgPool) -> Result<HashMap<String, String>, StatusCode> {

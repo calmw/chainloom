@@ -240,7 +240,7 @@ pub fn start(pool: Option<PgPool>) -> Bus {
                 .await
                 .unwrap_or_default();
                 let rate = sqlx::query_scalar::<_, Option<String>>(
-                    "SELECT closing_price::text FROM native_market_history WHERE day BETWEEN current_date-1 AND current_date ORDER BY day DESC LIMIT 1",
+                    "SELECT coalesce((SELECT coin_price::text FROM market_quotes),(SELECT closing_price::text FROM native_market_history WHERE day BETWEEN (now() AT TIME ZONE 'UTC')::date-1 AND (now() AT TIME ZONE 'UTC')::date ORDER BY day DESC LIMIT 1))",
                 )
                 .fetch_optional(&pool)
                 .await

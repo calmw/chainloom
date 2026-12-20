@@ -23,9 +23,15 @@ WORKDIR /opt/compiler
 RUN npm install --ignore-scripts --no-audit --no-fund --omit=dev "solc@${SOLC_VERSION}"
 COPY --chmod=0555 compiler.cjs /opt/compiler/solc
 FROM runtime AS verifier
+USER root
 COPY --from=compiler /usr/local/bin/node /usr/local/bin/node
 COPY --from=compiler /opt/compiler /opt/compiler
+RUN apt-get update && apt-get install -y --no-install-recommends python3 python3-pip \
+    && python3 -m pip install --break-system-packages --no-cache-dir vyper==0.4.0 \
+    && rm -rf /var/lib/apt/lists/*
+USER 65532:65532
 ENV SOLC_PATH=/opt/compiler/solc
+ENV VYPER_PATH=/usr/local/bin/vyper
 CMD ["run","--mode","verifier","--bind","0.0.0.0:8080"]
 
 FROM runtime AS backend

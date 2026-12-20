@@ -74,6 +74,13 @@ pub async fn export_status(pool: &PgPool, id: &str) -> Result<Value, StatusCode>
     Ok(json!({"status":"completed","file_id":id,"expires_at":expiry}))
 }
 
+pub async fn swagger() -> impl IntoResponse {
+    (
+        [("content-type", "application/yaml; charset=utf-8")],
+        include_str!("bens.swagger.yaml"),
+    )
+}
+
 pub async fn get(
     State(q): State<Option<Queries>>,
     axum::extract::Path(path): axum::extract::Path<String>,

@@ -21,8 +21,8 @@ WITH batch AS MATERIALIZED (
 SELECT (SELECT max(id) FROM batch),g.topic,g.event,
  CASE WHEN g.event='coin_balance' THEN jsonb_build_object(
   'value',coalesce(g.value,0)::text,'block_number',coalesce(g.block_height,0),
-  'block_hash',cl_hex(g.block_hash),'exchange_rate',(SELECT closing_price::text FROM native_market_history
-   WHERE day BETWEEN current_date-1 AND current_date ORDER BY day DESC LIMIT 1))
+  'block_hash',cl_hex(g.block_hash),'exchange_rate',coalesce((SELECT coin_price::text FROM market_quotes),(SELECT closing_price::text FROM native_market_history
+   WHERE day BETWEEN (now() AT TIME ZONE 'UTC')::date-1 AND (now() AT TIME ZONE 'UTC')::date ORDER BY day DESC LIMIT 1)))
  ELSE jsonb_build_object('standard',g.standard,'block_number',coalesce((SELECT max(cur.block_height) FROM token_current_balances cur
     WHERE cur.address=g.addr AND cur.contract=g.contract),0),
   'items',coalesce((SELECT jsonb_agg(x.item) FROM (

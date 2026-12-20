@@ -21,6 +21,10 @@ pub async fn lookup(p: &PgPool, route: &[&str], params: &Params) -> Result<Optio
     let _ = params;
     Ok(Some(match route {
         ["key"] => json!({"message":"OK"}),
+        ["openapi"] => return Ok(crate::standard::lookup(p, route, params).await?),
+        ["utils", "decode-calldata"] => {
+            return Ok(crate::standard::lookup(p, route, params).await?)
+        }
         ["config", "public-metrics"] => json!({"update_period_hours":24}),
         ["config", "db-background-migrations"] => json!({"migrations":[]}),
         ["config", "celo"] => json!({"l2_migration_block":null}),
@@ -253,7 +257,10 @@ pub async fn write(
         return Ok(Json(data).into_response());
     }
     match (method.as_str(), parts.as_slice()) {
-        ("POST", ["key"]) => Ok(Json(json!({"message":"OK"})).into_response()),
+        ("POST", ["key"]) => standard_key(headers, params, body).await,
+        ("POST", ["utils", "decode-calldata"]) | ("GET", ["utils", "decode-calldata"]) => {
+            Ok(Json(crate::standard::decode_post(p, &params, &parsed).await?).into_response())
+        }
         ("POST", ["tokens", "batch"]) => {
             let body: V =
                 serde_json::from_slice(&body).map_err(|_| StatusCode::UNPROCESSABLE_ENTITY)?;
@@ -289,6 +296,14 @@ pub async fn write(
         }
         _ => Err(StatusCode::NOT_FOUND),
     }
+}
+
+async fn standard_key(
+    headers: axum::http::HeaderMap,
+    params: Params,
+    body: axum::body::Bytes,
+) -> Result<Response, StatusCode> {
+    crate::standard::issue_key(headers, axum::extract::Query(params), body).await
 }
 
 async fn factories(p: &PgPool) -> Result<Vec<V>, StatusCode> {

@@ -20,6 +20,7 @@ mod resources;
 mod revert;
 mod state_changes;
 mod services;
+mod standard;
 mod v2;
 mod verify;
 pub fn router(queries: Option<Queries>) -> Router {
@@ -46,6 +47,10 @@ pub fn router(queries: Option<Queries>) -> Router {
             axum::routing::post(read::call),
         )
         .route("/api/eth-rpc", axum::routing::post(eth_rpc::handle))
+        .route("/api/v1/eth-rpc", axum::routing::post(eth_rpc::handle))
+        .route("/api/legacy/eth/{method}", axum::routing::post(eth_rpc::legacy))
+        .route("/api/v1/supply", get(standard::supply_route))
+        .route("/api/supply", get(standard::supply_route))
         .route("/api", get(compat::scan))
         .route("/api/gas-price-oracle", get(gaps::gas_price_oracle))
         .route("/api/v1/gas-price-oracle", get(gaps::gas_price_oracle))
@@ -63,6 +68,7 @@ pub fn router(queries: Option<Queries>) -> Router {
             get(gaps::import_search),
         )
         .route("/api/v1/search", get(extra::v1_search))
+        .route("/api/v1/docs/swagger.yaml", get(services::swagger))
         .route("/downloadFile", get(services::download))
         .route("/api/v1/{*path}", get(services::get).post(services::post))
         .route("/api/account/v2/get_csrf", get(account::csrf))
@@ -98,6 +104,12 @@ pub fn router(queries: Option<Queries>) -> Router {
                 .delete(account::handle)
                 .post(account::handle),
         )
+        .route("/api/account/v2/tags/address/{hash}", get(standard::address_tags))
+        .route(
+            "/api/account/v2/tags/transaction/{hash}",
+            get(standard::transaction_tags),
+        )
+        .route("/api/v2/key", axum::routing::post(standard::issue_key))
         .route("/api/v2/transactions/watchlist", get(account::handle))
         .route(
             "/api/v2/main-page/transactions/watchlist",
@@ -114,6 +126,7 @@ pub fn router(queries: Option<Queries>) -> Router {
                 .patch(extra::write)
                 .delete(extra::write),
         )
+        .layer(axum::middleware::from_fn(standard::limit))
         .layer(axum::middleware::from_fn_with_state(
             queries.clone(),
             epoch_headers,

@@ -10,6 +10,7 @@ WITH windowed AS NOT MATERIALIZED (
  JOIN receipts r USING(block_hash,tx_index)
  WHERE r.status IS DISTINCT FROM 0 AND (b.height,i.tx_index,0,0,0)<($6,$7,$8,$9,$10)
  AND t.value>0 AND ($3='' OR position('COIN_TRANSFER' in $3)>0)
+ AND (cardinality($19::bytea[])=0 OR substring(t.input,1,4)=ANY($19))
  AND (cardinality($5::bytea[])=0 OR ''::bytea=ANY($5)) AND NOT (''::bytea=ANY($16::bytea[]))
  AND ($18::bytea IS NULL OR t.from_address=$18 OR t.to_address=$18)
  AND NOT coalesce(t.from_address=ANY($14::bytea[]),false) AND NOT coalesce(t.to_address=ANY($15::bytea[]),false)
@@ -24,6 +25,7 @@ WITH windowed AS NOT MATERIALIZED (
  JOIN receipts r USING(block_hash,tx_index)
  WHERE r.status IS DISTINCT FROM 0 AND (e.height,e.tx_index,e.log_index,e.batch_index,1)<($6,$7,$8,$9,$10)
  AND ($3='' OR e.standard=ANY(string_to_array($3,',')))
+ AND (cardinality($19::bytea[])=0 OR EXISTS (SELECT FROM canonical_transactions i JOIN transactions t USING(tx_hash) WHERE i.block_hash=e.block_hash AND i.tx_index=e.tx_index AND substring(t.input,1,4)=ANY($19)))
  AND (cardinality($5::bytea[])=0 OR e.contract=ANY($5)) AND NOT (e.contract=ANY($16::bytea[]))
  AND ($18::bytea IS NULL OR e.sender=$18 OR e.recipient=$18)
  AND NOT coalesce(e.sender=ANY($14::bytea[]),false) AND NOT coalesce(e.recipient=ANY($15::bytea[]),false)
@@ -38,14 +40,27 @@ WITH windowed AS NOT MATERIALIZED (
  LIMIT $11 OFFSET $12
 )
 SELECT CASE WHEN p.kind_rank=0 THEN (
- SELECT jsonb_build_object('type','coin_transfer','timestamp',b.timestamp,'block_number',p.height,
-  'transaction_hash',cl_hex(i.tx_hash),'transaction_index',p.tx_index,'log_index',0,'batch_index',0,'record_type','coin',
-  'from',cl_address(t.from_address),'to',cl_address(t.to_address),
-  'value',t.value::text,'token',null,'method',CASE WHEN length(t.input)>=4 THEN cl_hex(substring(t.input,1,4)) END)
- FROM canonical_transactions i JOIN transactions t USING(tx_hash) JOIN blocks b ON b.hash=i.block_hash
+ SELECT jsonb_build_object(
+  'hash',cl_hex(i.tx_hash),'transaction_hash',cl_hex(i.tx_hash),
+  'type',CASE WHEN t.to_address IS NULL THEN 'contract_creation' WHEN length(t.input)>=4 THEN 'contract_interaction' ELSE 'coin_transfer' END,
+  'status',CASE WHEN r.status=0 THEN 'error' ELSE 'success' END,
+  'method',CASE WHEN length(t.input)>=4 THEN cl_hex(substring(t.input,1,4)) END,
+  'from',cl_address(t.from_address),'to',cl_address(t.to_address),'created_contract',cl_address(r.contract_address),
+  'value',t.value::text,'total',null,'token',null,'timestamp',b.timestamp,'block_number',p.height,
+  'transaction_index',p.tx_index,'internal_transaction_index',null,'token_transfer_index',null,'token_transfer_batch_index',null,
+  'fee',(r.gas_used*coalesce(r.effective_gas_price,t.gas_price))::text,
+  'log_index',0,'batch_index',0,'record_type','coin')
+ FROM canonical_transactions i JOIN transactions t USING(tx_hash) JOIN receipts r USING(block_hash,tx_index) JOIN blocks b ON b.hash=i.block_hash
  WHERE i.block_hash=p.hash AND i.tx_index=p.tx_index
 ) ELSE (
- SELECT e.item||jsonb_build_object('record_type','token') FROM explorer_transfers e
+ SELECT e.item||jsonb_build_object(
+  'hash',e.item->'transaction_hash','type',e.standard,'status','success','created_contract',null,'value',null,
+  'fee',(r.gas_used*coalesce(r.effective_gas_price,t.gas_price))::text,
+  'token_transfer_index',e.log_index,'token_transfer_batch_index',e.batch_index,'internal_transaction_index',null,
+  'record_type','token')
+ FROM explorer_transfers e
+ JOIN receipts r ON r.block_hash=e.block_hash AND r.tx_index=e.tx_index
+ JOIN transactions t ON t.tx_hash=e.tx_hash
  WHERE e.block_hash=p.hash AND e.tx_index=p.tx_index AND e.log_index=p.log_index AND e.batch_index=p.batch_index
 ) END FROM page p
 ORDER BY height DESC,tx_index DESC,log_index DESC,batch_index DESC,kind_rank DESC

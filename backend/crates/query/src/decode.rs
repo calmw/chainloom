@@ -132,6 +132,25 @@ fn decode(row: &Value, abis: &std::collections::HashMap<String, JsonAbi>, is_log
     }
     json!({"source":source,"candidates":results})
 }
+pub fn calldata(abi: Option<Value>, data: &[u8]) -> Value {
+    let parsed = abi.and_then(|v| serde_json::from_value::<JsonAbi>(v).ok());
+    let (source, spec) = parsed
+        .as_ref()
+        .map_or(("builtin", &*COMMON), |abi| ("verified", abi));
+    let results = method(spec, data);
+    if results.is_empty() {
+        Value::Null
+    } else if results.len() == 1 {
+        json!({
+            "method_id": hex::encode_prefixed(&data[..data.len().min(4)]),
+            "method_call": results[0]["signature"],
+            "parameters": results[0]["arguments"],
+            "source": source
+        })
+    } else {
+        json!({"source":source,"candidates":results})
+    }
+}
 pub fn activity(mut tx: Value) -> Value {
     let raw = tx
         .as_object_mut()

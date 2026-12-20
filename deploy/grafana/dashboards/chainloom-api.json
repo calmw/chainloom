@@ -1,0 +1,61 @@
+{
+  "uid": "chainloom-api",
+  "title": "Chainloom API",
+  "timezone": "utc",
+  "schemaVersion": 39,
+  "refresh": "15s",
+  "panels": [
+    {
+      "id": 1,
+      "type": "timeseries",
+      "title": "HTTP requests",
+      "gridPos": {"h": 8, "w": 12, "x": 0, "y": 0},
+      "targets": [{"expr": "sum by (code) (rate(chainloom_http_requests_total[5m]))", "legendFormat": "{{code}}"}]
+    },
+    {
+      "id": 2,
+      "type": "timeseries",
+      "title": "HTTP p95 latency",
+      "gridPos": {"h": 8, "w": 12, "x": 12, "y": 0},
+      "targets": [{"expr": "histogram_quantile(0.95, sum by (le, route) (rate(chainloom_http_request_duration_seconds_bucket[5m])))", "legendFormat": "{{route}}"}]
+    },
+    {
+      "id": 3,
+      "type": "timeseries",
+      "title": "Index lag and missing blocks",
+      "gridPos": {"h": 8, "w": 12, "x": 0, "y": 8},
+      "targets": [
+        {"expr": "chainloom_index_head_lag", "legendFormat": "head lag"},
+        {"expr": "chainloom_index_missing_blocks", "legendFormat": "missing"}
+      ]
+    },
+    {
+      "id": 4,
+      "type": "timeseries",
+      "title": "DB pool",
+      "gridPos": {"h": 8, "w": 12, "x": 12, "y": 8},
+      "targets": [
+        {"expr": "chainloom_db_pool_connections", "legendFormat": "connections"},
+        {"expr": "chainloom_db_pool_idle", "legendFormat": "idle"},
+        {"expr": "chainloom_db_up", "legendFormat": "up"}
+      ]
+    },
+    {
+      "id": 5,
+      "type": "timeseries",
+      "title": "Process memory",
+      "gridPos": {"h": 8, "w": 12, "x": 0, "y": 16},
+      "targets": [
+        {"expr": "chainloom_process_resident_memory_bytes", "legendFormat": "rss"},
+        {"expr": "chainloom_cgroup_memory_bytes", "legendFormat": "cgroup"}
+      ]
+    },
+    {
+      "id": 6,
+      "type": "timeseries",
+      "title": "Jobs",
+      "gridPos": {"h": 8, "w": 12, "x": 12, "y": 16},
+      "targets": [{"expr": "chainloom_jobs", "legendFormat": "{{state}}"}]
+    }
+  ]
+}

@@ -213,6 +213,7 @@ async fn page_deposits(
     .await
     .map_err(v2::db)?;
     let mut items = rows.into_iter().filter_map(decode_deposit).collect::<Vec<_>>();
+    fill_deposit_status(p, &mut items).await?;
     items.sort_by_key(|item| std::cmp::Reverse(item["index"].as_i64().unwrap_or(0)));
     if let Some(index) = cursor {
         items.retain(|item| item["index"].as_i64().unwrap_or(0) < index);
@@ -280,6 +281,29 @@ pub fn decode_deposit(row: DepositRow) -> Option<V> {
         "status": "pending",
         "from_address": {"hash": format!("0x{}", hex::encode(&from))}
     }))
+}
+
+async fn fill_deposit_status(p: &PgPool, items: &mut [V]) -> Result<(), StatusCode> {
+    for item in items {
+        let pubkey = item["pubkey"].as_str().unwrap_or("");
+        let credentials = item["withdrawal_credentials"].as_str().unwrap_or("");
+        let signature = item["signature"].as_str().unwrap_or("");
+        let amount = item["amount"].as_str().unwrap_or("0");
+        let status: Option<String> = sqlx::query_scalar(
+            "SELECT status FROM beacon_deposit_status WHERE pubkey=$1 AND withdrawal_credentials=$2 AND signature=$3 AND amount=$4::numeric",
+        )
+        .bind(hex::decode(pubkey.trim_start_matches("0x")).unwrap_or_default())
+        .bind(hex::decode(credentials.trim_start_matches("0x")).unwrap_or_default())
+        .bind(hex::decode(signature.trim_start_matches("0x")).unwrap_or_default())
+        .bind(amount)
+        .fetch_optional(p)
+        .await
+        .map_err(v2::db)?;
+        if let Some(status) = status {
+            item["status"] = json!(status);
+        }
+    }
+    Ok(())
 }
 
 fn withdrawal_address(credentials: &[u8]) -> Option<[u8; 20]> {
