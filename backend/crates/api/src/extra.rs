@@ -24,7 +24,7 @@ pub async fn lookup(p: &PgPool, route: &[&str], params: &Params) -> Result<Optio
         ["config", "public-metrics"] => json!({"update_period_hours":24}),
         ["config", "db-background-migrations"] => json!({"migrations":[]}),
         ["config", "celo"] => json!({"l2_migration_block":null}),
-        ["csv-exports", _] => return Err(StatusCode::NOT_FOUND),
+        ["csv-exports", id] => crate::services::export_status(id)?,
         ["proxy", "metadata", "addresses"] => {
             let slug = params.get("slug").map(String::as_str).unwrap_or("");
             let items: Vec<V> = if slug.is_empty() {

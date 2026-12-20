@@ -8,6 +8,7 @@ mod channels;
 mod compat;
 mod extra;
 mod read;
+mod services;
 mod v2;
 mod verify;
 pub fn router(queries: Option<Queries>) -> Router {
@@ -34,6 +35,11 @@ pub fn router(queries: Option<Queries>) -> Router {
         .route("/api/v1/graphql", axum::routing::post(compat::graphql))
         .route("/graphql", axum::routing::post(compat::graphql))
         .route("/api/v1/search", get(extra::v1_search))
+        .route("/downloadFile", get(services::download))
+        .route(
+            "/api/v1/{*path}",
+            get(services::get).post(services::post),
+        )
         .route("/api/account/v2/get_csrf", get(account::csrf))
         .route("/api/account/v2/siwe_message", get(account::siwe_message))
         .route(
