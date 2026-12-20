@@ -356,3 +356,78 @@ impl AlloyProvider {
         Ok((height, item))
     }
 }
+
+impl AlloyProvider {
+    pub async fn nft_metadata_at(&self, a: Address, b: B256) -> (Option<String>, Option<String>) {
+        let name = self.call(a, b, "0x06fdde03").await.ok().and_then(abi_text);
+        let symbol = self.call(a, b, "0x95d89b41").await.ok().and_then(abi_text);
+        (name, symbol)
+    }
+
+    pub async fn native_changes(&self, block: B256, hashes: &[Vec<u8>]) -> Result<Value> {
+        let opts = serde_json::json!({"tracer":"prestateTracer","timeout":"12s",
+            "tracerConfig":{"diffMode":true,"disableCode":true,"disableStorage":true}});
+        let result: Vec<Value> = self
+            .0
+            .request("debug_traceBlockByHash", (block, opts))
+            .await
+            .map_err(|_| anyhow::anyhow!("prestate tracer unavailable"))?;
+        parse_native_changes(&result, hashes)
+    }
+}
+
+fn parse_native_changes(result: &[Value], hashes: &[Vec<u8>]) -> Result<Value> {
+    ensure!(result.len() == hashes.len(), "incomplete state diff");
+    let mut changes = vec![];
+    for (pos, (tx, expected)) in result.iter().zip(hashes).enumerate() {
+        ensure!(
+            hash(&tx["txHash"])?.as_slice() == expected.as_slice(),
+            "diff transaction mismatch"
+        );
+        let pre = tx["result"]["pre"]
+            .as_object()
+            .context("missing prestate")?;
+        let post = tx["result"]["post"]
+            .as_object()
+            .context("missing poststate")?;
+        for addr in pre
+            .keys()
+            .chain(post.keys().filter(|a| !pre.contains_key(*a)))
+        {
+            let old = pre.get(addr);
+            let new = post.get(addr);
+            // In diff mode a field absent from an existing post account did not change.
+            if new.is_some_and(|a| a.get("balance").is_none()) {
+                continue;
+            }
+            let balance = |a: Option<&Value>| -> Result<U256> {
+                match a.and_then(|v| v.get("balance")) {
+                    Some(v) => Ok(v.as_str().context("invalid balance")?.parse()?),
+                    None => Ok(U256::ZERO),
+                }
+            };
+            let initial = balance(old)?;
+            let final_value = balance(new)?;
+            if initial != final_value {
+                changes.push(
+                    serde_json::json!({"pos":pos,"addr":hex::encode(addr.parse::<Address>()?),
+                    "initial_value":initial.to_string(),"final_value":final_value.to_string()}),
+                );
+            }
+        }
+    }
+    Ok(Value::Array(changes))
+}
+
+#[test]
+fn validate_native_diff() {
+    let address = "0x0000000000000000000000000000000000000001";
+    let tx = serde_json::json!({"txHash":format!("0x{}", "01".repeat(32)),
+        "result":{"pre":{(address):{"balance":format!("0x{:x}",U256::MAX)}}, "post":{}}});
+    let rows = [tx];
+    assert!(parse_native_changes(&rows, &[]).is_err());
+    assert!(parse_native_changes(&rows, &[vec![2; 32]]).is_err());
+    let parsed = parse_native_changes(&rows, &[vec![1; 32]]).unwrap();
+    assert_eq!(parsed[0]["initial_value"], U256::MAX.to_string());
+    assert_eq!(parsed[0]["final_value"], "0");
+}

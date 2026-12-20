@@ -3,6 +3,9 @@ WITH targets AS (
  FROM blocks b CROSS JOIN LATERAL jsonb_array_elements_text(b.extra->'uncles') WITH ORDINALITY u(h,n)
  WHERE b.hash=$1 AND $3 AND h ~ '^0x[a-fA-F0-9]{64}$'
  UNION
+ SELECT 'nft_metadata',contract::bytea||CASE WHEN standard='ERC-721' THEN decode('01','hex') ELSE decode('02','hex') END
+ FROM token_transfers WHERE block_hash=$1 AND $4 AND standard IN ('ERC-721','ERC-1155')
+ UNION
  SELECT 'nft_uri',contract::bytea||CASE WHEN standard='ERC-1155' THEN decode('01','hex') ELSE decode('00','hex') END||convert_to(token_id::text,'UTF8')
  FROM token_transfers WHERE block_hash=$1 AND $4 AND token_id IS NOT NULL
 )

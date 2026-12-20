@@ -195,7 +195,7 @@ if __name__ == "__main__":
         for table, count in [("token_transfers","12"),("internal_transactions","3")]:
             assert sql(f"SELECT count(*) FROM {table} JOIN blocks ON hash=block_hash WHERE canonical") == count
         assert sql("SELECT DISTINCT value FROM current_balances WHERE contract IS NOT NULL") == "115"
-        assert sql("SELECT source_height FROM tokens") == "15"
+        assert sql("SELECT source_height FROM tokens WHERE standard='ERC-20'") == "15"
         assert sql("SELECT DISTINCT height FROM current_balances") == "15"
         assert sql("SELECT count(*) FROM blocks WHERE NOT canonical") == "3"
         assert sql("SELECT count(*) FROM canonical_transactions") == "3"

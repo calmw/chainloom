@@ -12,6 +12,7 @@ x-service: &service
     roles: {condition: service_completed_successfully}
 x-node: &node
   RPC_URL: ${RPC_URL:?Set RPC_URL}
+  INDEX_STATE_DIFFS: ${INDEX_STATE_DIFFS:-false}
   CHAIN_ID: ${CHAIN_ID:?Set CHAIN_ID}
   GENESIS_HASH: ${GENESIS_HASH:?Set GENESIS_HASH}
 services:

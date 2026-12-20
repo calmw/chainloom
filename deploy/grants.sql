@@ -54,3 +54,5 @@ GRANT SELECT, INSERT, UPDATE ON positive_slots TO chainloom_worker,chainloom_ind
 GRANT SELECT ON internal_transactions TO chainloom_indexer;
 GRANT SELECT ON balance_snapshots TO chainloom_indexer;
 GRANT SELECT ON secondary_market_history TO chainloom_api;
+GRANT SELECT ON state_changes,state_change_blocks TO chainloom_api;
+GRANT EXECUTE ON FUNCTION project_changes(bytea,jsonb) TO chainloom_indexer,chainloom_worker;

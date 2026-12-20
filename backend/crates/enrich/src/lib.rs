@@ -41,6 +41,8 @@ pub async fn run(
         ("token_balance", Arc::new(Semaphore::new(16))),
         ("erc20_metadata", Arc::new(Semaphore::new(8))),
         ("trace", Arc::new(Semaphore::new(2))),
+        ("state_changes", Arc::new(Semaphore::new(2))),
+        ("nft_metadata", Arc::new(Semaphore::new(4))),
         ("nft_uri", Arc::new(Semaphore::new(4))),
         ("contract_code", Arc::new(Semaphore::new(8))),
         ("uncle", Arc::new(Semaphore::new(4))),
@@ -158,6 +160,8 @@ async fn process_job(
 }
 
 enum Snapshot {
+    Changes(Option<serde_json::Value>),
+    NftMetadata(Option<String>, Option<String>),
     Uncle(i64, serde_json::Value),
     Document(
         String,
@@ -211,6 +215,37 @@ async fn fetch(
         let image = sources.document(&uri, &mut doc).await.unwrap_or(None);
         return Ok(Snapshot::Document(id.to_owned(), uri, doc, image));
     }
+    if kind == "nft_metadata" {
+        ensure!(key.len() == 21, "invalid NFT key");
+        let (name, symbol) = node
+            .nft_metadata_at(Address::from_slice(&key[..20]), b)
+            .await;
+        return Ok(Snapshot::NftMetadata(name, symbol));
+    }
+    if kind == "state_changes" {
+        if std::env::var("INDEX_STATE_DIFFS").as_deref() != Ok("true") {
+            return Ok(Snapshot::Changes(None));
+        }
+        let hashes = sqlx::query_scalar(
+            "SELECT tx_hash FROM tx_inclusions WHERE block_hash=$1 ORDER BY tx_index",
+        )
+        .bind(b.as_slice())
+        .fetch_all(pool)
+        .await?;
+        let exact = match tokio::time::timeout(
+            Duration::from_secs(16),
+            node.native_changes(b, &hashes),
+        )
+        .await
+        {
+            Ok(Ok(changes)) => Some(changes),
+            _ => {
+                tracing::warn!(block=?b,"state diff unavailable, using indexed transfers and receipts");
+                None
+            }
+        };
+        return Ok(Snapshot::Changes(exact));
+    }
     if kind == "trace" {
         let hashes = sqlx::query_scalar(
             "SELECT tx_hash FROM tx_inclusions WHERE block_hash=$1 ORDER BY tx_index",
@@ -256,6 +291,20 @@ async fn save(
     hash: &[u8],
 ) -> Result<()> {
     match snapshot {
+        Snapshot::Changes(exact) => {
+            sqlx::query("SELECT project_changes($1,$2)")
+                .bind(hash)
+                .bind(exact)
+                .execute(db)
+                .await?;
+        }
+        Snapshot::NftMetadata(name, symbol) => {
+            if name.is_some() || symbol.is_some() {
+                sqlx::query("INSERT INTO token_snapshots(contract,standard,name,symbol,source_block) VALUES($1,$2,$3,$4,$5) ON CONFLICT DO NOTHING")
+                    .bind(&key[..20]).bind(if key[20]==1 {"ERC-721"}else{"ERC-1155"})
+                    .bind(name).bind(symbol).bind(hash).execute(db).await?;
+            }
+        }
         Snapshot::Uncle(height, item) => {
             sqlx::query("INSERT INTO uncle_headers VALUES($1,$2,$3,$4,jsonb_set($5,'{timestamp}',to_jsonb(to_timestamp(($5->>'timestamp')::bigint)))) ON CONFLICT DO NOTHING")
     .bind(hash).bind(i32::from_be_bytes(key[..4].try_into()?)).bind(&key[4..]).bind(height).bind(item).execute(db).await?;
@@ -272,6 +321,10 @@ async fn save(
             sqlx::query(include_str!("sql/traces.sql"))
                 .bind(hash)
                 .bind(rows)
+                .execute(&mut *db)
+                .await?;
+            sqlx::query("SELECT project_changes($1)")
+                .bind(hash)
                 .execute(db)
                 .await?;
         }
