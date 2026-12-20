@@ -158,7 +158,7 @@ if __name__ == "__main__":
     node = ThreadingHTTPServer(("127.0.0.1", 0), Node)
     threading.Thread(target=node.serve_forever, daemon=True).start()
     env = dict(os.environ, RPC_URL=f"http://127.0.0.1:{node.server_port}", CHAIN_ID="1",
-               GENESIS_HASH=block_hash(0), START_HEIGHT="0", INDEX_PENDING="true",INDEX_NFT_URI="true",INDEX_UNCLES="true",INDEX_TOKEN_BALANCES="true",INDEX_TRACES="true",INDEX_NATIVE_BALANCES="true", INDEX_ERC20_METADATA="true", CHAINLOOM_BIND="127.0.0.1:39191",
+               GENESIS_HASH=block_hash(0), START_HEIGHT="0", INDEX_PENDING="true",INDEX_NFT_URI="true",INDEX_UNCLES="true",INDEX_TOKEN_BALANCES="true",INDEX_STATE_DIFFS="false",INDEX_TRACES="true",INDEX_NATIVE_BALANCES="true", INDEX_ERC20_METADATA="true", CHAINLOOM_BIND="127.0.0.1:39191",
                READ_DATABASE_URL=os.getenv("READ_DATABASE_URL", os.environ["DATABASE_URL"]),
                ACCOUNT_DEV_OTP="true")
     env.update(IPFS_GATEWAY=env["RPC_URL"], MARKET_URL=env["RPC_URL"]+"/quote")
@@ -228,6 +228,8 @@ if __name__ == "__main__":
         from explorer import check, accounts
         check(address, tx_hash, sql)
         accounts(sql,address)
+        assert sql("SELECT count(*) FROM state_changes") == "0"
+        assert sql("SELECT count(*) FROM jobs WHERE kind='state_changes'") == "0"
         print("PASS: gap recovery, restart, reorg, tx re-inclusion, worker, independent API")
     finally:
         for child in procs:
