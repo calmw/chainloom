@@ -838,27 +838,23 @@ pub async fn get(p: &PgPool, path: &str, params: &Params, csv: bool) -> Result<V
     Ok(json!({"items":list,"next_page_params":next}))
 }
 
+static VERSIONS: std::sync::LazyLock<crate::cache::Managed<(), Vec<String>>> =
+    std::sync::LazyLock::new(|| crate::cache::Managed::new("compiler", "COMPILER", 1, 3600,
+        |_, v: &Vec<String>| 128 + v.iter().map(|s| 24 + s.len()).sum::<usize>()));
+
+pub async fn report_cache() {
+    VERSIONS.report().await;
+}
+
 async fn compiler_versions() -> Vec<String> {
-    type VersionCache = tokio::sync::Mutex<Option<(std::time::Instant, Vec<String>)>>;
-    static CACHE: std::sync::OnceLock<VersionCache> = std::sync::OnceLock::new();
-    let cache = CACHE.get_or_init(|| tokio::sync::Mutex::new(None));
-    {
-        let guard = cache.lock().await;
-        if let Some((at, versions)) = guard.as_ref()
-            && at.elapsed() < std::time::Duration::from_secs(3600)
-            && !versions.is_empty()
-        {
-            return versions.clone();
-        }
-    }
-    let fetched = fetch_compiler_versions().await.unwrap_or_default();
-    let versions = if fetched.is_empty() {
-        vec![std::env::var("SOLC_VERSION").unwrap_or_else(|_| "v0.8.30+commit.73712a01".into())]
-    } else {
-        fetched
-    };
-    *cache.lock().await = Some((std::time::Instant::now(), versions.clone()));
-    versions
+    VERSIONS.load((), async {
+        let fetched = fetch_compiler_versions().await.unwrap_or_default();
+        Ok::<_, ()>(if fetched.is_empty() {
+            vec![std::env::var("SOLC_VERSION").unwrap_or_else(|_| "v0.8.30+commit.73712a01".into())]
+        } else {
+            fetched
+        })
+    }).await.unwrap_or_default()
 }
 
 async fn fetch_compiler_versions() -> Result<Vec<String>, ()> {

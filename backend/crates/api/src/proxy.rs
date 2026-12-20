@@ -3,12 +3,7 @@ use crate::v2;
 use chainloom_chain::hex;
 use serde_json::{Value as V, json};
 use sqlx::PgPool;
-use std::{
-    collections::HashMap,
-    sync::{Mutex, OnceLock},
-    time::{Duration, Instant},
-};
-
+use std::{sync::LazyLock, time::Duration};
 const SLOT_1967: &str = "0x360894a13ba1a3210667c828492db98dca3e2076cc3735a920a3ca505d382bbc";
 const SLOT_BEACON: &str = "0xa3f0ad74e5423aebfd80d3ef4346578335a9a72aeaee59ff6cb3582b35133d50";
 const SLOT_OZ: &str = "0x7050c9e0f4ca769c69bd3a8ef740bc37934f8e2c036e5a723fd8ee048ed3f8c3";
@@ -92,12 +87,17 @@ async fn implementations_json(pool: &PgPool, hashes: &[Vec<u8>]) -> V {
 }
 
 async fn detect(pool: &PgPool, address: &[u8]) -> Option<Detected> {
-    let key = hex::encode(address);
-    if let Some(cached) = cache_get(&key) {
-        return cached;
-    }
+    DETECTIONS
+        .load(address.to_vec(), async {
+            Ok::<_, ()>(detect_uncached(pool, address).await)
+        })
+        .await
+        .ok()
+}
+
+async fn detect_uncached(pool: &PgPool, address: &[u8]) -> Detected {
     let code = load_code(pool, address).await.unwrap_or_default();
-    let found = if code.is_empty() {
+    if code.is_empty() {
         Detected {
             proxy_type: "",
             implementations: Vec::new(),
@@ -121,9 +121,7 @@ async fn detect(pool: &PgPool, address: &[u8]) -> Option<Detected> {
             implementations: Vec::new(),
             code,
         }
-    };
-    cache_put(key, Some(found.clone()));
-    Some(found)
+    }
 }
 
 fn from_bytecode(code: &[u8]) -> Option<(&'static str, Vec<Vec<u8>>)> {
@@ -319,26 +317,18 @@ fn find(haystack: &[u8], needle: &[u8]) -> Option<usize> {
         .position(|window| window == needle)
 }
 
-type DetectionCache = Mutex<HashMap<String, (Instant, Option<Detected>)>>;
-
-fn cache() -> &'static DetectionCache {
-    static CACHE: OnceLock<DetectionCache> = OnceLock::new();
-    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
-}
-
-fn cache_get(key: &str) -> Option<Option<Detected>> {
-    let guard = cache().lock().ok()?;
-    let (at, value) = guard.get(key)?;
-    (at.elapsed() < Duration::from_secs(60)).then(|| value.clone())
-}
-
-fn cache_put(key: String, value: Option<Detected>) {
-    if let Ok(mut guard) = cache().lock() {
-        if guard.len() > 2048 {
-            guard.clear();
-        }
-        guard.insert(key, (Instant::now(), value));
-    }
+static DETECTIONS: LazyLock<crate::cache::Managed<Vec<u8>, Detected>> = LazyLock::new(|| {
+    crate::cache::Managed::new("proxy", "PROXY", 32, 60, |k: &Vec<u8>, v: &Detected| {
+        256 + k.len()
+            + v.code.len()
+            + v.implementations
+                .iter()
+                .map(|a| 24 + a.len())
+                .sum::<usize>()
+    })
+});
+pub async fn report_cache() {
+    DETECTIONS.report().await;
 }
 
 #[cfg(test)]

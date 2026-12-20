@@ -97,6 +97,11 @@ pub async fn export(request: Request) -> Response {
         return StatusCode::NOT_FOUND.into_response();
     }
     crate::resources::refresh();
+    tokio::join!(
+        crate::state_changes::report_cache(),
+        crate::proxy::report_cache(),
+        crate::v2::report_cache()
+    );
     let body = HANDLE
         .get()
         .map(PrometheusHandle::render)

@@ -1,8 +1,8 @@
 //! One chain per API process. Recheck canonical inclusion and transactional
 //! block revisions even on hits; never key a cached page by tx hash alone.
+use crate::cache::Managed;
 use crate::v2::db;
 use axum::http::StatusCode;
-use moka::future::Cache;
 use serde_json::Value;
 use sqlx::PgPool;
 use std::{
@@ -22,32 +22,18 @@ struct Key {
     traced: bool,
     parent_hash: Option<Vec<u8>>,
 }
-type Pages = Cache<Key, Arc<Value>>;
-
-fn setting(name: &str, default: u64, max: u64) -> u64 {
-    std::env::var(name)
-        .ok()
-        .and_then(|v| v.parse().ok())
-        .unwrap_or(default)
-        .min(max)
-}
-static PAGES: LazyLock<Option<Pages>> = LazyLock::new(|| {
-    let mb = setting("STATE_CHANGES_CACHE_MAX_MB", 128, 4096);
-    let ttl = setting("STATE_CHANGES_CACHE_TTL_SECONDS", 30, 1800);
-    if mb == 0 || ttl == 0 || std::env::var("STATE_CHANGES_CACHE_ENABLED").as_deref() == Ok("false")
-    {
-        return None;
-    }
-    Some(
-        Cache::builder()
-            .max_capacity(mb * 1024 * 1024)
-            .weigher(|_: &Key, v: &Arc<Value>| {
-                (v.to_string().len() * 4 + 512).min(u32::MAX as usize) as u32
-            })
-            .time_to_live(Duration::from_secs(ttl))
-            .build(),
+static PAGES: LazyLock<Managed<Key, Arc<Value>>> = LazyLock::new(|| {
+    Managed::new(
+        "state_changes",
+        "STATE_CHANGES",
+        128,
+        30,
+        |_, v: &Arc<Value>| v.to_string().len() * 4 + 512,
     )
 });
+pub async fn report_cache() {
+    PAGES.report().await;
+}
 
 pub async fn page(pool: &PgPool, hash: &[u8], limit: i64, skip: i64) -> Result<Value, StatusCode> {
     let key: Key = sqlx::query_as(
@@ -97,20 +83,14 @@ pub async fn page(pool: &PgPool, hash: &[u8], limit: i64, skip: i64) -> Result<V
         }
         Ok::<_, StatusCode>(Arc::new(result))
     };
-    let Some(cache) = PAGES.as_ref() else {
-        return Ok(Arc::unwrap_or_clone(load.await?));
-    };
-    let value = cache
-        .try_get_with(key.clone(), load)
-        .await
-        .map_err(|e| *e)?;
+    let value = PAGES.load(key.clone(), load).await.map_err(|e| *e)?;
     if (!key.exact && !key.traced)
         || value["items"].as_array().is_some_and(|rows| {
             rows.iter()
                 .any(|r| r["balance_after"].is_null() && r["is_miner"] != true)
         })
     {
-        cache.invalidate(&key).await;
+        PAGES.invalidate(&key).await;
     }
     Ok(Arc::unwrap_or_clone(value))
 }
