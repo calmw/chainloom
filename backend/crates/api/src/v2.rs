@@ -151,7 +151,7 @@ pub async fn handler(
             .and_then(|v| v.to_str().ok())
             .is_some_and(|v| v.contains("application/json"));
         if wants_json {
-            let id = crate::services::store_csv(body);
+            let id = crate::services::store_csv(q.0.pool(), body).await?;
             return Ok((StatusCode::ACCEPTED, Json(json!({"request_id": id}))).into_response());
         }
         return Ok(export_csv(body));

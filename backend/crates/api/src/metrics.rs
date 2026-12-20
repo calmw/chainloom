@@ -57,6 +57,16 @@ pub fn spawn_refresh(queries: Option<Queries>) {
         loop {
             interval.tick().await;
             refresh(&pool).await;
+            match sqlx::query_as::<_, (i64, i64)>("SELECT files,bytes FROM csv_usage()")
+                .fetch_one(&pool)
+                .await
+            {
+                Ok((files, bytes)) => {
+                    gauge!("chainloom_csv_files").set(files as f64);
+                    gauge!("chainloom_csv_bytes").set(bytes as f64);
+                }
+                Err(e) => eprintln!("CSV cleanup and metrics failed: {e}"),
+            }
         }
     });
 }

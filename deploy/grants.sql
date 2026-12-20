@@ -64,3 +64,4 @@ GRANT EXECUTE ON FUNCTION finish_changes(bytea,jsonb) TO chainloom_worker;
 GRANT SELECT ON state_change_blocks TO chainloom_indexer;
 GRANT SELECT ON state_versions TO chainloom_api;
 GRANT EXECUTE ON FUNCTION request_balances(bytea,integer,jsonb) TO chainloom_api;
+GRANT EXECUTE ON FUNCTION csv_store(text),csv_read(uuid,boolean),csv_usage() TO chainloom_api;

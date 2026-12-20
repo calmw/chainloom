@@ -10,44 +10,57 @@ use chainloom_chain::{hex, keccak256};
 use chainloom_query::Queries;
 use serde_json::{Value, json};
 use sqlx::PgPool;
-use std::{
-    collections::HashMap,
-    sync::{LazyLock, Mutex},
-    time::{Duration, Instant},
-};
+use std::{collections::HashMap, time::Duration};
 
 const REGISTRY: &str = "0x00000000000C2E074eC69A0dFb2997BA6C7d2e1e";
-static EXPORTS: LazyLock<Mutex<HashMap<String, (Instant, String)>>> =
-    LazyLock::new(|| Mutex::new(HashMap::new()));
 
-pub fn store_csv(body: String) -> String {
-    let id = hex::encode(rand_id());
-    let mut guard = EXPORTS.lock().expect("csv export lock");
-    guard.retain(|_, (at, _)| at.elapsed() < Duration::from_secs(3600));
-    guard.insert(id.clone(), (Instant::now(), body));
-    id
+pub async fn store_csv(pool: &PgPool, body: String) -> Result<String, StatusCode> {
+    if body.len() > 32 * 1024 * 1024 {
+        return Err(StatusCode::PAYLOAD_TOO_LARGE);
+    }
+    sqlx::query_scalar::<_, Option<String>>("SELECT csv_store($1)")
+        .bind(body)
+        .fetch_one(pool)
+        .await
+        .map_err(v2::db)?
+        .ok_or(StatusCode::TOO_MANY_REQUESTS)
 }
 
-fn rand_id() -> [u8; 16] {
-    let mut id = [0u8; 16];
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_nanos())
-        .unwrap_or(0);
-    id[..16].copy_from_slice(&nanos.to_le_bytes());
-    id
+async fn shared_csv(
+    pool: &PgPool,
+    id: &str,
+    body: bool,
+) -> Result<(Option<String>, String), StatusCode> {
+    if id.len() != 36
+        || !id.bytes().enumerate().all(|(i, b)| match i {
+            8 | 13 | 18 | 23 => b == b'-',
+            _ => b.is_ascii_hexdigit(),
+        })
+    {
+        return Err(StatusCode::NOT_FOUND);
+    }
+    sqlx::query_as("SELECT payload,expiry FROM csv_read($1::text::uuid,$2)")
+        .bind(id)
+        .bind(body)
+        .fetch_optional(pool)
+        .await
+        .map_err(v2::db)?
+        .ok_or(StatusCode::NOT_FOUND)
 }
 
-pub async fn download(Query(params): Query<Params>) -> Result<Response, StatusCode> {
-    let id = params.get("id").map(String::as_str).unwrap_or("");
-    let body = EXPORTS
-        .lock()
-        .expect("csv export lock")
-        .get(id)
-        .map(|(_, body)| body.clone())
+pub async fn download(
+    State(q): State<Option<Queries>>,
+    Query(params): Query<Params>,
+) -> Result<Response, StatusCode> {
+    let q = q.ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
+    let id = params.get("id").ok_or(StatusCode::NOT_FOUND)?;
+    let body = shared_csv(q.0.pool(), id, true)
+        .await?
+        .0
         .ok_or(StatusCode::NOT_FOUND)?;
     Ok((
         [
+            ("cache-control", "private, no-store"),
             ("content-type", "text/csv; charset=utf-8"),
             ("content-disposition", "attachment; filename=chainloom.csv"),
         ],
@@ -56,13 +69,9 @@ pub async fn download(Query(params): Query<Params>) -> Result<Response, StatusCo
         .into_response())
 }
 
-pub fn export_status(id: &str) -> Result<Value, StatusCode> {
-    let guard = EXPORTS.lock().expect("csv export lock");
-    if guard.contains_key(id) {
-        Ok(json!({"status":"completed","file_id":id,"expires_at":null}))
-    } else {
-        Err(StatusCode::NOT_FOUND)
-    }
+pub async fn export_status(pool: &PgPool, id: &str) -> Result<Value, StatusCode> {
+    let (_, expiry) = shared_csv(pool, id, false).await?;
+    Ok(json!({"status":"completed","file_id":id,"expires_at":expiry}))
 }
 
 pub async fn get(
