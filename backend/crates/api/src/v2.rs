@@ -124,6 +124,14 @@ pub async fn handler(
             }
         }
     }
+    match path.trim_end_matches('/').split('/').collect::<Vec<_>>().as_slice() {
+        ["addresses", _] => crate::proxy::enrich_address(q.0.pool(), &mut data).await,
+        ["smart-contracts", _] => crate::proxy::enrich_contract(q.0.pool(), &mut data).await,
+        ["transactions", hash] if *hash != "stats" => {
+            crate::proxy::enrich_transaction(q.0.pool(), &mut data).await
+        }
+        _ => {}
+    }
     if csv {
         let data = filter_period(data, &params);
         let wants_json = headers

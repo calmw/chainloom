@@ -7,6 +7,7 @@ mod account;
 mod channels;
 mod compat;
 mod extra;
+mod proxy;
 mod read;
 mod services;
 mod v2;
