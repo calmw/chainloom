@@ -1,11 +1,10 @@
--- Roll back later net flows from the end-of-block snapshot. Only the
--- requested transaction and its suffix can affect that answer.
+-- Use the current block end first, then the canonical parent plus the prefix.
  WITH tx AS MATERIALIZED (
   SELECT i.tx_index pos,t.from_address src,coalesce(t.to_address,r.contract_address) dst,t.value,
     r.status IS DISTINCT FROM 0 ok,b.miner,r.gas_used gas,
     coalesce(r.effective_gas_price,t.gas_price) price,coalesce(b.base_fee,0) base
   FROM tx_inclusions i JOIN transactions t USING(tx_hash) JOIN receipts r USING(block_hash,tx_index)
-  JOIN blocks b ON b.hash=i.block_hash WHERE i.block_hash=$1 AND i.tx_index >= $4
+  JOIN blocks b ON b.hash=i.block_hash WHERE i.block_hash=$1
  ), flows AS (
   SELECT pos,v.addr,NULL::bytea contract,NULL::numeric token_id,v.amount,coalesce(v.addr=miner,false) miner
   FROM tx CROSS JOIN LATERAL (VALUES
@@ -32,28 +31,37 @@
  SELECT $1::bytea block_hash,pos tx_index,addr address,contract,token_id,delta,
    coalesce(sum(delta) OVER (PARTITION BY addr,contract,token_id ORDER BY pos
      ROWS BETWEEN 1 FOLLOWING AND UNBOUNDED FOLLOWING),0) later_delta,
+   sum(delta) OVER (PARTITION BY addr,contract,token_id ORDER BY pos) through_delta,
    NULL::numeric exact_after,miner is_miner
  FROM net
  UNION ALL
- SELECT block_hash,tx_index,address,contract,token_id,delta,later_delta,exact_after,is_miner
+ SELECT block_hash,tx_index,address,contract,token_id,delta,later_delta,NULL::numeric,exact_after,is_miner
  FROM state_changes WHERE $5 AND block_hash=$1 AND tx_index=$4 AND contract IS NULL
 ), page AS MATERIALIZED (
  SELECT * FROM changes WHERE tx_index=$4
  ORDER BY (contract IS NOT NULL),address,contract,token_id LIMIT $2 OFFSET $3
-), amounts AS (
- SELECT p.*,coalesce(p.exact_after,
-  CASE WHEN p.contract IS NOT NULL OR (NOT p.is_miner AND EXISTS(
-     SELECT FROM call_traces ct WHERE ct.block_hash=p.block_hash AND ct.tx_index=p.tx_index)
-     AND NOT EXISTS(SELECT FROM withdrawals w WHERE w.block_hash=p.block_hash AND w.address=p.address))
-   THEN b.value-p.later_delta END) ending
- FROM page p LEFT JOIN balance_snapshots b ON b.block_hash=p.block_hash AND b.address=p.address
+), anchors AS (
+ SELECT p.*,b.value tail,prev.value head,
+   p.contract IS NOT NULL OR (NOT p.is_miner AND $7 AND NOT EXISTS(
+    SELECT FROM withdrawals w WHERE w.block_hash=p.block_hash AND w.address=p.address)) AS usable
+ FROM page p
+ LEFT JOIN balance_snapshots b ON b.block_hash=p.block_hash AND b.address=p.address
   AND b.contract IS NOT DISTINCT FROM p.contract AND b.token_id IS NOT DISTINCT FROM p.token_id
+ LEFT JOIN balance_snapshots prev ON prev.block_hash=$8 AND prev.address=p.address
+  AND prev.contract IS NOT DISTINCT FROM p.contract AND prev.token_id IS NOT DISTINCT FROM p.token_id
+  AND b.value IS NULL AND p.exact_after IS NULL
+), amounts AS (
+ SELECT *,coalesce(exact_after,CASE WHEN usable THEN coalesce(tail-later_delta,head+through_delta) END) ending
+ FROM anchors
 ), checked AS (
  SELECT *,ending>=0 AND ending-delta>=0 AND greatest(ending,ending-delta)<
   115792089237316195423570985008687907853269984665640564039457584007913129639936 AS valid
  FROM amounts
 )
-SELECT jsonb_build_object('items',coalesce((
+SELECT jsonb_build_object('missing',(
+ SELECT jsonb_agg(jsonb_build_object('a',encode(address,'hex'),'c',encode(contract,'hex'),'tid',token_id::text))
+ FROM checked WHERE tail IS NULL AND head IS NULL AND exact_after IS NULL AND usable
+), 'items',coalesce((
  SELECT jsonb_agg(jsonb_build_object('address',cl_address(a.address),'is_miner',a.is_miner,
   'balance_before',CASE WHEN valid THEN (ending-delta)::text END,
   'balance_after',CASE WHEN valid THEN ending::text END,'change',delta::text,
