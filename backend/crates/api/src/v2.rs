@@ -677,23 +677,22 @@ pub async fn get(p: &PgPool, path: &str, params: &Params, csv: bool) -> Result<V
                 .map_err(db)?
         }
         ["advanced-filters"] => {
+            let parse = |key: &str, native: bool| -> Result<Vec<Vec<u8>>, ErrCode> {
+                let raw=param(key);
+                if raw.is_empty() {return Ok(vec![])}
+                raw.split(',').map(|v| {
+                    if native && v.trim().eq_ignore_ascii_case("native") {Ok(Vec::new())}
+                    else {bytes(v.trim(),20)}
+                }).collect()
+            };
+            let from=parse("from_address_hashes_to_include",false)?;
+            let to=parse("to_address_hashes_to_include",false)?;
             sqlx::query_scalar(include_str!("sql/advanced_feed.sql"))
                 .bind(params.get("age_from").map(String::as_str))
                 .bind(params.get("age_to").map(String::as_str))
                 .bind(param("transaction_types").to_ascii_uppercase())
-                .bind(
-                    params
-                        .get("from_address_hashes_to_include")
-                        .or(params.get("address"))
-                        .map(|v| bytes(v.split(',').next().unwrap_or(""), 20))
-                        .transpose()?,
-                )
-                .bind(
-                    params
-                        .get("token_contract_address_hashes_to_include")
-                        .map(|v| bytes(v.split(',').next().unwrap_or(""), 20))
-                        .transpose()?,
-                )
+                .bind(from)
+                .bind(parse("token_contract_address_hashes_to_include",true)?)
                 .bind(params.get("block_number").map(|n| number(n)).transpose()?.unwrap_or(i64::MAX))
                 .bind(index32(params, "transaction_index")?)
                 .bind(index32(params, "index")?)
@@ -706,6 +705,12 @@ pub async fn get(p: &PgPool, path: &str, params: &Params, csv: bool) -> Result<V
                 })
                 .bind(limit + 1)
                 .bind(offset)
+                .bind(to)
+                .bind(parse("from_address_hashes_to_exclude",false)?)
+                .bind(parse("to_address_hashes_to_exclude",false)?)
+                .bind(parse("token_contract_address_hashes_to_exclude",true)?)
+                .bind(param("address_relation").eq_ignore_ascii_case("and"))
+                .bind(params.get("address").map(|v|bytes(v,20)).transpose()?)
                 .fetch_all(p)
                 .await
                 .map_err(db)?
