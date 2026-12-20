@@ -415,7 +415,8 @@ async fn multipliers(p: &PgPool, token: &[u8], params: &Params, limit: i64) -> R
         .get("log_index")
         .map(|v| v.parse::<i32>().map_err(|_| StatusCode::UNPROCESSABLE_ENTITY))
         .transpose()?;
-    let rows: Vec<(i64, i32, Vec<u8>, Vec<u8>, Vec<u8>, String)> = sqlx::query_as(
+    type MultiplierRow = (i64, i32, Vec<u8>, Vec<u8>, Vec<u8>, String);
+    let rows: Vec<MultiplierRow> = sqlx::query_as(
         "SELECT l.height, l.log_index, l.block_hash, l.tx_hash, l.data, b.timestamp::text FROM explorer_logs l JOIN blocks b ON b.hash=l.block_hash WHERE l.emitter=$1 AND l.topic0=$2 AND ($3::bigint IS NULL OR l.height<$3 OR (l.height=$3 AND l.log_index<$4)) ORDER BY l.height DESC, l.log_index DESC LIMIT $5",
     )
     .bind(token)
@@ -524,7 +525,8 @@ async fn fhe_operations(p: &PgPool, tx: &[u8]) -> Result<V, StatusCode> {
     if !exists {
         return Err(StatusCode::NOT_FOUND);
     }
-    let rows: Vec<(i32, Vec<u8>, Option<Vec<u8>>, Vec<u8>, i64)> = sqlx::query_as(
+    type LogRow = (i32, Vec<u8>, Option<Vec<u8>>, Vec<u8>, i64);
+    let rows: Vec<LogRow> = sqlx::query_as(
         "SELECT log_index, topic0, topic1, data, height FROM explorer_logs WHERE tx_hash=$1 ORDER BY log_index",
     )
     .bind(tx)
