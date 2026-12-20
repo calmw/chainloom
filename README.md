@@ -4,7 +4,7 @@
 
 **官方对照基线**（接口与页面行为）：[blockscout/blockscout **v12.2.0**](https://github.com/blockscout/blockscout/releases/tag/v12.2.0) @ `3326adf`、[blockscout/frontend](https://github.com/blockscout/frontend) @ `16ca2b2`、[blockscout/blockscout-rs](https://github.com/blockscout/blockscout-rs)（stats **v2.20.1**）@ `a869150`、[blockscout/swaggers](https://github.com/blockscout/swaggers)（OpenAPI **12.2.0/default**）@ `9881ea3`。本地快照路径与说明见 [文档导航 · 阅读基线](docs/文档导航.md#阅读基线官方对照仓库与版本)。
 
-**当前可用**　首页、区块、交易、地址、代币、搜索、高级筛选和热门合约所需的 REST v2 查询，按链上位置翻页的转账与日志，Phoenix 实时推送，Stats 前端图表，本地账户登录，以及经 API 转发的 Solidity 源码验证。接口为部分兼容，部署前请查阅[接口范围和已知限制](docs/15-前端联调与接口兼容.md)。升级已有数据库时执行迁移到 0037，并重新运行 deploy/grants.sql。API 在 `/metrics` 提供内网 Prometheus 指标，包括进程、容器和机器资源。
+**当前可用**　首页、区块、交易、地址、代币、搜索、高级筛选和热门合约所需的 REST v2 查询，按链上位置翻页的转账与日志，Phoenix 实时推送，Stats 前端图表，本地账户登录，以及合约验证（Solidity 编译、Vyper、Sourcify 匹配、Stylus 运行时与代理实现继承，经独立 Verifier 进程）。接口为部分兼容，部署前请查阅[接口范围和已知限制](docs/15-前端联调与接口兼容.md)。升级已有数据库时执行迁移到 0037，并重新运行 deploy/grants.sql。API 在 `/metrics` 提供内网 Prometheus 指标；可叠加 `deploy/monitoring.yaml` 接 Prometheus / Grafana。
 
 [State Changes 配置与回归](docs/21-State%20Changes%20性能实测.md) · [数据库性能与复测](docs/16-大数据量数据库与接口性能方案.md) · [Swagger 核对与补全范围](docs/17-官方接口核对与补全范围.md)
 
@@ -68,7 +68,7 @@ flowchart LR
 | indexer | 实时追头、并发补洞、分叉回退、事件与提款入库。每条链一个活动实例 |
 | worker | 补全合约代码、余额、代币信息、内部调用、NFT URI 和叔块 |
 | stats | 按 UTC 日统计区块、交易和 Gas，并提供前端 counters、lines 和 pages 接口 |
-| verifier | 受信内网提交源码，按当前合约代码精确匹配编译结果 |
+| verifier | 受信内网：Solidity / Vyper 编译匹配，或 `record-match` 精确运行时代码（Sourcify、Stylus、代理等路径） |
 
 所有后端服务共用一个 Cargo Workspace，通过独立进程和数据库角色部署。索引、补全和查询均保留来源块，倒序回填不会把较旧观测当作最新值。重组时查询切换到新主链。
 
@@ -125,7 +125,7 @@ Next.js 开发模式要求 Node.js ≥ 24.21 和 pnpm 12.4.2。先启动本机 8
 CHAIN_ID=31337 ./deploy/frontend-dev.sh
 ```
 
-[测试说明](backend/tests/README.md)涵盖 PostgreSQL 17、模拟重组、真实 Anvil 部署、WebSocket 出块和 Playwright 页面回归。请使用独立空库，测试会写入并修改样本数据。
+[测试说明](backend/tests/README.md)涵盖 PostgreSQL 17、模拟重组、验证配置断言、真实 Anvil 部署与 `record-match` / v2 验证、WebSocket 出块和 Playwright 页面回归。请使用独立空库，测试会写入并修改样本数据。
 
 ## 仓库结构和许可
 

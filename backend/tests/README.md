@@ -22,6 +22,6 @@ sync.py 同时运行 explorer.py，验证 v2 查询、账户隔离、API 密钥�
 TEST_CHANNELS=true python3 tests/local_evm.py
 ```
 
-测试会在独立端口拉起临时节点，创建并验证合约、调用 verifier `record-match`（等同 Sourcify/Stylus/代理入库路径）、经 API v2 提交 `flattened-code`，并检查频道加入、心跳、实际出块和离开。进程退出时数据库保留，可用于下一步。验收对照见 `docs/25-Agent待办验收清单.md`。
+测试会在独立端口拉起临时节点，创建并验证合约、调用 verifier `record-match`（等同 Sourcify/Stylus/代理入库路径）、经 API v2 提交 `flattened-code`，并检查频道加入、心跳、实际出块和离开。进程退出时数据库保留，可用于下一步。
 
 在 8080 启动连接该数据库的 API。在根目录按 README 启动 Next.js 开发服务器。安装本机 Chrome 后进入 frontend/，运行 node ../backend/tests/frontend.cjs。该脚本使用前端锁定的 Playwright，检查八个页面、REST 响应及频道应答。
