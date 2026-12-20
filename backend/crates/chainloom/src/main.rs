@@ -119,9 +119,12 @@ async fn run(mode: Mode, bind: SocketAddr) -> Result<()> {
         tracing::info!(addr=%listener.local_addr()?,"HTTP listening");
         let cancel = stop.clone();
         tasks.spawn(async move {
-            axum::serve(listener, router)
-                .with_graceful_shutdown(cancel.cancelled_owned())
-                .await?;
+            axum::serve(
+                listener,
+                router.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+            )
+            .with_graceful_shutdown(cancel.cancelled_owned())
+            .await?;
             Ok(())
         });
     }

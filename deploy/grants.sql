@@ -23,7 +23,7 @@ GRANT SELECT ON explorer_transfers,explorer_internal,explorer_logs,explorer_with
  explorer_instances,tokens,token_instances,current_balances TO chainloom_indexer;
 GRANT SELECT ON tx_inclusions TO chainloom_worker;
 GRANT INSERT ON internal_transactions TO chainloom_worker;
-GRANT SELECT(kind,state,block_hash) ON jobs TO chainloom_api;
+GRANT SELECT(kind,state,block_hash,retry_at,lease_until) ON jobs TO chainloom_api;
 GRANT SELECT(address,block_hash,code_hash) ON contract_codes TO chainloom_api;
 GRANT SELECT(address,code_hash,abi) ON contract_verifications TO chainloom_api;
 GRANT SELECT ON explorer_blocks,explorer_txs,explorer_tokens,explorer_transfers,explorer_internal,explorer_logs,explorer_withdrawals TO chainloom_api;

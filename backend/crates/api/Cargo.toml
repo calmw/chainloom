@@ -17,6 +17,8 @@ tokio.workspace = true
 tower-http = { workspace = true, features = ["cors"] }
 reqwest = {version="0.13",default-features=false,features=["native-tls","json"]}
 k256 = { version = "0.13", features = ["ecdsa"] }
+metrics = "0.25.1"
+metrics-exporter-prometheus = { version = "0.19.0", default-features = false }
 
 [dev-dependencies]
 tower.workspace = true

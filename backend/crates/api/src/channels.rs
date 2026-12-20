@@ -355,6 +355,7 @@ pub fn start(pool: Option<PgPool>) -> Bus {
                     }
                 }
                 last = Some((height, hash));
+                crate::metrics::mark_channel_poll();
             }
         });
     }

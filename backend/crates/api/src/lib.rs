@@ -10,12 +10,15 @@ mod compat;
 mod csv;
 mod extra;
 mod graphql;
+mod metrics;
 mod proxy;
 mod read;
 mod services;
 mod v2;
 mod verify;
 pub fn router(queries: Option<Queries>) -> Router {
+    metrics::init();
+    metrics::spawn_refresh(queries.clone());
     let bus = channels::start(queries.as_ref().map(|q| q.0.pool().clone()));
     Router::new()
         .merge(
@@ -26,6 +29,7 @@ pub fn router(queries: Option<Queries>) -> Router {
         .route("/health/live", get(|| async { "ok" }))
         .route("/health/ready", get(ready))
         .route("/index-status", get(status))
+        .route("/metrics", get(metrics::export))
         .route("/api/v1/transactions/{hash}/activity", get(activity))
         .route("/api/v1/addresses/{address}/balances", get(balances))
         .route("/api/v1/tokens/{contract}", get(token))
@@ -40,10 +44,7 @@ pub fn router(queries: Option<Queries>) -> Router {
         .route("/graphql", axum::routing::post(compat::graphql))
         .route("/api/v1/search", get(extra::v1_search))
         .route("/downloadFile", get(services::download))
-        .route(
-            "/api/v1/{*path}",
-            get(services::get).post(services::post),
-        )
+        .route("/api/v1/{*path}", get(services::get).post(services::post))
         .route("/api/account/v2/get_csrf", get(account::csrf))
         .route("/api/account/v2/siwe_message", get(account::siwe_message))
         .route(
@@ -108,6 +109,7 @@ pub fn router(queries: Option<Queries>) -> Router {
                 .allow_headers(tower_http::cors::Any),
         )
         .with_state(queries)
+        .layer(axum::middleware::from_fn(metrics::track))
         .layer(TraceLayer::new_for_http())
 }
 async fn epoch_headers(
@@ -222,6 +224,7 @@ mod tests {
         for (path, status) in [
             ("/health/live", 200),
             ("/health/ready", 503),
+            ("/metrics", 200),
             ("/unknown", 404),
         ] {
             let req = axum::http::Request::get(path)
@@ -229,5 +232,20 @@ mod tests {
                 .unwrap();
             assert_eq!(router(None).oneshot(req).await.unwrap().status(), status);
         }
+        let app = router(None);
+        let live = axum::http::Request::get("/health/live")
+            .body(axum::body::Body::empty())
+            .unwrap();
+        assert_eq!(app.clone().oneshot(live).await.unwrap().status(), 200);
+        let scrape = axum::http::Request::get("/metrics")
+            .body(axum::body::Body::empty())
+            .unwrap();
+        let body = axum::body::to_bytes(app.oneshot(scrape).await.unwrap().into_body(), 64 * 1024)
+            .await
+            .unwrap();
+        let text = String::from_utf8(body.to_vec()).unwrap();
+        assert!(text.contains("chainloom_http_requests_total"));
+        assert!(text.contains("route=\"/health/live\""));
+        assert!(!text.contains("route=\"/metrics\""));
     }
 }
