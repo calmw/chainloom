@@ -72,7 +72,7 @@ async fn run(mode: Mode, bind: SocketAddr) -> Result<()> {
         };
         let url = required("DATABASE_URL")?;
         if matches!(mode, Mode::Worker) {
-            let pool = chainloom_store::connect(&url, 4).await?;
+            let pool = chainloom_store::connect(&url, 16).await?;
             tasks.spawn(chainloom_enrich::run(
                 pool,
                 provider,

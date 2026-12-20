@@ -46,7 +46,10 @@ async fn reconcile(
             .fetch_one(&mut *db)
             .await?;
     if let Some(top) = live {
-        ensure!(n >= top, "node behind indexed tip");
+        if n < top {
+            tracing::warn!(n, top, "node behind indexed tip; keeping committed head");
+            return Ok(());
+        }
         let local:Vec<(i64,Vec<u8>)>=sqlx::query_as("SELECT height,hash FROM blocks WHERE canonical AND height BETWEEN $1 AND $2 ORDER BY height DESC")
  .bind(top-MAX_REORG).bind(top).fetch_all(&mut *db).await?;
         let mut ancestor = None;
@@ -54,7 +57,13 @@ async fn reconcile(
             let remote = if h == n {
                 head
             } else {
-                timeout(RPC_TIMEOUT, node.at(h as u64)).await??
+                match timeout(RPC_TIMEOUT, node.at(h as u64)).await {
+                    Ok(Ok(remote)) => remote,
+                    _ => {
+                        tracing::warn!(height = h, "reorg probe unavailable; retrying later");
+                        return Ok(());
+                    }
+                }
             };
             if remote.hash.as_slice() == hash {
                 ancestor = Some(h);
@@ -64,10 +73,13 @@ async fn reconcile(
         let common =
             ancestor.context("no trusted ancestor within reorg limit; stop and inspect node")?;
         if common < top {
-            ensure!(
-                timeout(RPC_TIMEOUT, node.at(head.number)).await?? == head,
-                "unstable reorg view"
-            );
+            match timeout(RPC_TIMEOUT, node.at(head.number)).await {
+                Ok(Ok(view)) if view == head => {}
+                _ => {
+                    tracing::warn!("unstable reorg view; retrying later");
+                    return Ok(());
+                }
+            }
             tracing::warn!(top, common, "rewinding branch");
             sqlx::query("SELECT rewind_chain($1)")
                 .bind(common)
@@ -92,10 +104,11 @@ async fn reconcile(
         }
         sqlx::query("INSERT INTO missing_ranges(lo,hi,priority,epoch) SELECT $1,$1,0,epoch FROM chain_state").bind(n).execute(&mut *tx).await?;
     }
-    ensure!(
-        previous.is_none_or(|p| p <= n),
-        "observed head ahead of node"
-    );
+    if previous.is_some_and(|p| p > n) {
+        tracing::warn!(n, previous, "observed head ahead of node; skipping round");
+        tx.rollback().await?;
+        return Ok(());
+    }
     sqlx::query("UPDATE chain_state SET observed_height=$1,observed_hash=$2,updated_at=now()")
         .bind(n)
         .bind(head.hash.as_slice())
@@ -210,7 +223,7 @@ pub async fn run(
     start: i64,
     stop: CancellationToken,
 ) -> Result<()> {
-    let node = Arc::new(provider);
+    let mut node = Arc::new(provider);
     let first = timeout(RPC_TIMEOUT, realtime_start(node.as_ref(), id)).await??;
     ensure!(
         start >= 0 && first.number >= start as u64,
@@ -244,10 +257,30 @@ pub async fn run(
         });
     }
     let mut turn = 0u64;
+    let mut rpc_failures = 0u32;
     loop {
         tokio::select! {
             _ = stop.cancelled() => break,
-            _ = timer.tick() => tick(&mut db, &node, start).await?,
+            _ = timer.tick() => {
+                match timeout(RPC_TIMEOUT, node.head()).await {
+                    Ok(Ok(_)) => rpc_failures = 0,
+                    _ => {
+                        rpc_failures += 1;
+                        if rpc_failures >= 3
+                            && let Ok(url) = std::env::var("FALLBACK_RPC_URL")
+                            && let Ok(fallback) = AlloyProvider::http(&url)
+                            && matches!(timeout(RPC_TIMEOUT, fallback.identity()).await, Ok(Ok(found)) if found == id)
+                        {
+                            tracing::warn!("switching to identity-checked fallback RPC");
+                            node = Arc::new(fallback);
+                            rpc_failures = 0;
+                        }
+                    }
+                }
+                if let Err(err) = tick(&mut db, &node, start).await {
+                    tracing::error!(%err, "indexer tick failed; keeping process alive");
+                }
+            }
             _ = audit.tick() => {
                 sqlx::query(include_str!("repair.sql")).execute(&mut db).await?;
             }

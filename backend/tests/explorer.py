@@ -58,8 +58,21 @@ def check(address, tx, sql):
     assert get("config/backend")["chain_type"]=="default"
     assert "flattened-code" in get("smart-contracts/verification/config")["verification_options"]
     assert get("stats/charts/secondary-coin-market")["chart_data"]==[]
-    assert get("tokens/bridged")["items"]==[]
-    assert get("beacon/deposits")["items"]==[]
+    assert get("tokens/bridged")["items"]==[] and get("tokens/bridged")["supported"] is False
+    assert get("beacon/deposits")["items"]==[] and get("beacon/deposits")["supported"] is False
+    holders=get("tokens/"+address+"/holders?limit=1")
+    if holders["next_page_params"]:
+        nxt=holders["next_page_params"]
+        query="tokens/"+address+"/holders?limit=1&value=%s&address_hash=%s"%(nxt["value"],nxt["address_hash"])
+        if nxt.get("token_id") not in (None, "null"):
+            query += "&token_id="+str(nxt["token_id"])
+        nxt_page=get(query)
+        assert nxt_page["items"][0]["address"]["hash"] != holders["items"][0]["address"]["hash"] or nxt_page["items"][0].get("token_id") != holders["items"][0].get("token_id")
+    filters=get("advanced-filters?limit=1")
+    if filters["next_page_params"]:
+        nxt=filters["next_page_params"]
+        nxt_page=get("advanced-filters?limit=1&block_number=%s&transaction_index=%s&index=%s&batch_log_index=%s&record_type=%s"%(nxt["block_number"],nxt["transaction_index"],nxt["index"],nxt["batch_log_index"],nxt["record_type"]))
+        assert nxt_page["items"]==[] or nxt_page["items"][0] != filters["items"][0]
     assert get("advanced-filters/methods")["items"]
     assert isinstance(get("advanced-filters")["items"], list)
     assert isinstance(get("stats/hot-smart-contracts?scale=1d")["items"], list)

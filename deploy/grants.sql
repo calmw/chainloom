@@ -11,6 +11,7 @@ GRANT USAGE ON SEQUENCE jobs_id_seq TO chainloom_indexer;
 GRANT SELECT ON chain_state,blocks,jobs,contract_codes TO chainloom_worker;
 GRANT UPDATE ON jobs TO chainloom_worker;
 GRANT INSERT ON contract_codes,addresses,token_registry,token_snapshots,balance_snapshots TO chainloom_worker;
+GRANT SELECT ON balance_snapshots,blocks TO chainloom_worker;
 GRANT USAGE ON SEQUENCE balance_snapshots_id_seq TO chainloom_worker;
 GRANT SELECT ON blocks,chain_state,missing_ranges TO chainloom_stats;
 GRANT SELECT ON current_contract_codes,current_verifications TO chainloom_verifier,chainloom_stats;
@@ -18,6 +19,8 @@ GRANT INSERT ON contract_verifications TO chainloom_verifier;
 REVOKE EXECUTE ON FUNCTION publish_height(bigint,bytea,bytea), rewind_chain(bigint) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION publish_height(bigint,bytea,bytea), rewind_chain(bigint) TO chainloom_indexer;
 GRANT SELECT,INSERT ON token_transfers,token_registry,instance_snapshots TO chainloom_indexer;
+GRANT SELECT ON explorer_transfers,explorer_internal,explorer_logs,explorer_withdrawals,
+ explorer_instances,tokens,token_instances,current_balances TO chainloom_indexer;
 GRANT SELECT ON tx_inclusions TO chainloom_worker;
 GRANT INSERT ON internal_transactions TO chainloom_worker;
 GRANT SELECT(kind,state,block_hash) ON jobs TO chainloom_api;
@@ -40,3 +43,10 @@ GRANT SELECT(observed_at) ON pending_payload TO chainloom_api;
 GRANT EXECUTE ON FUNCTION record_quote(bigint,float8,float8) TO chainloom_worker;
 GRANT INSERT ON nft_images TO chainloom_worker;
 GRANT SELECT ON nft_images,current_nft_documents TO chainloom_api;
+GRANT SELECT ON address_current_balances,token_current_balances,nft_current_owners,
+ token_holder_counts,address_statistics,chain_events TO chainloom_api,chainloom_stats;
+GRANT UPDATE(published_at) ON chain_events TO chainloom_api;
+GRANT SELECT,INSERT,UPDATE,DELETE ON address_current_balances,token_current_balances,
+ nft_current_owners,token_holder_counts,address_statistics TO chainloom_indexer,chainloom_worker;
+GRANT SELECT,INSERT ON chain_events TO chainloom_indexer,chainloom_worker;
+GRANT USAGE ON SEQUENCE chain_events_id_seq TO chainloom_indexer,chainloom_worker;

@@ -15,7 +15,8 @@ use anyhow::{Result, ensure};
 use chainloom_chain::{Address, B256, ChainIdentity, keccak256};
 use chainloom_rpc::{AlloyProvider, ChainProvider};
 use sqlx::PgPool;
-use std::time::Duration;
+use std::{collections::HashMap, sync::Arc, time::Duration};
+use tokio::{sync::Semaphore, task::JoinSet};
 use tokio_util::sync::CancellationToken;
 
 mod external;
@@ -31,10 +32,23 @@ pub async fn run(
         tokio::time::timeout(Duration::from_secs(15), node.identity()).await?? == expected,
         "wrong RPC chain"
     );
-    let sources = external::Sources::new()?;
+    let sources = Arc::new(external::Sources::new()?);
+    let node = Arc::new(node);
     let mut next_quote = tokio::time::Instant::now();
+    let total = Arc::new(Semaphore::new(16));
+    let limits = Arc::new(HashMap::from([
+        ("native_balance", Arc::new(Semaphore::new(16))),
+        ("token_balance", Arc::new(Semaphore::new(16))),
+        ("erc20_metadata", Arc::new(Semaphore::new(8))),
+        ("trace", Arc::new(Semaphore::new(2))),
+        ("nft_uri", Arc::new(Semaphore::new(4))),
+        ("contract_code", Arc::new(Semaphore::new(8))),
+        ("uncle", Arc::new(Semaphore::new(4))),
+    ]));
+    let mut workers = JoinSet::new();
     loop {
         if stop.is_cancelled() {
+            workers.shutdown().await;
             return Ok(());
         }
         let valid: Option<bool> = sqlx::query_scalar(
@@ -51,46 +65,96 @@ pub async fn run(
             }
             next_quote = tokio::time::Instant::now() + Duration::from_secs(300);
         }
-        let job: Option<Lease> = sqlx::query_as(include_str!("sql/claim.sql"))
-            .fetch_optional(&pool)
+        sqlx::query(include_str!("sql/reclaim.sql"))
+            .execute(&pool)
             .await?;
-        let Some((id, hash, key, token, epoch, kind)) = job else {
-            tokio::select! {_=stop.cancelled()=>return Ok(()),_=tokio::time::sleep(Duration::from_secs(1))=>continue}
+        let room = 16usize.saturating_sub(workers.len()).max(1);
+        let jobs: Vec<Lease> = if workers.len() < 16 {
+            sqlx::query_as(include_str!("sql/claim.sql"))
+                .bind(room as i64)
+                .fetch_all(&pool)
+                .await?
+        } else {
+            Vec::new()
         };
-        ensure!(hash.len() == 32, "invalid contract job");
-        let result = tokio::time::timeout(
-            Duration::from_secs(25),
-            fetch(&sources, &node, &kind, &key, &pool, B256::from_slice(&hash)),
-        )
-        .await;
-        let mut tx = pool.begin().await?;
-        let current: i64 = sqlx::query_scalar("SELECT epoch FROM chain_state")
+        if jobs.is_empty() && workers.is_empty() {
+            tokio::select! {_=stop.cancelled()=>{workers.shutdown().await; return Ok(())},_=tokio::time::sleep(Duration::from_secs(1))=>continue}
+        }
+        for (id, hash, key, token, epoch, kind) in jobs {
+            ensure!(hash.len() == 32, "invalid contract job");
+            let pool = pool.clone();
+            let sources = sources.clone();
+            let node = node.clone();
+            let total = total.clone();
+            let kind_limit = limits
+                .get(kind.as_str())
+                .cloned()
+                .unwrap_or_else(|| Arc::new(Semaphore::new(4)));
+            workers.spawn(async move {
+                let _total = total.acquire_owned().await.ok();
+                let _kind = kind_limit.acquire_owned().await.ok();
+                process_job(&pool, &sources, &node, id, hash, key, token, epoch, kind).await
+            });
+        }
+        tokio::select! {
+            _ = stop.cancelled() => { workers.shutdown().await; return Ok(()); }
+            Some(joined) = workers.join_next() => { joined??; }
+            _ = tokio::time::sleep(Duration::from_millis(50)), if !workers.is_empty() => {}
+        }
+    }
+}
+
+async fn process_job(
+    pool: &PgPool,
+    sources: &external::Sources,
+    node: &AlloyProvider,
+    id: i64,
+    hash: Vec<u8>,
+    key: Vec<u8>,
+    token: String,
+    epoch: i64,
+    kind: String,
+) -> Result<()> {
+    let result = tokio::time::timeout(
+        Duration::from_secs(25),
+        fetch(sources, node, &kind, &key, pool, B256::from_slice(&hash)),
+    )
+    .await;
+    let mut tx = pool.begin().await?;
+    let current: i64 = sqlx::query_scalar("SELECT epoch FROM chain_state")
+        .fetch_one(&mut *tx)
+        .await?;
+    if current != epoch {
+        tx.rollback().await?;
+        return Ok(());
+    }
+    if let Ok(Ok(code)) = result {
+        let claimed = sqlx::query(include_str!("sql/complete.sql"))
+            .bind(id)
+            .bind(&token)
+            .bind(&hash)
+            .execute(&mut *tx)
+            .await?;
+        if claimed.rows_affected() == 1 {
+            save(&mut tx, code, &key, &hash).await?;
+        }
+    } else {
+        tracing::warn!(id, kind, "enrichment failed");
+        sqlx::query(include_str!("sql/fail.sql"))
+            .bind(id)
+            .bind(&token)
+            .execute(&mut *tx)
+            .await?;
+        let dead: bool = sqlx::query_scalar("SELECT state='dead' FROM jobs WHERE id=$1")
+            .bind(id)
             .fetch_one(&mut *tx)
             .await?;
-        if current != epoch {
-            tx.rollback().await?;
-            continue;
+        if dead {
+            tracing::error!(id, kind, "enrichment job moved to dead letter");
         }
-        if let Ok(Ok(code)) = result {
-            let claimed = sqlx::query(include_str!("sql/complete.sql"))
-                .bind(id)
-                .bind(&token)
-                .bind(&hash)
-                .execute(&mut *tx)
-                .await?;
-            if claimed.rows_affected() == 1 {
-                save(&mut tx, code, &key, &hash).await?;
-            }
-        } else {
-            tracing::warn!(id, kind, "enrichment failed");
-            sqlx::query(include_str!("sql/fail.sql"))
-                .bind(id)
-                .bind(&token)
-                .execute(&mut *tx)
-                .await?;
-        }
-        tx.commit().await?;
     }
+    tx.commit().await?;
+    Ok(())
 }
 
 enum Snapshot {

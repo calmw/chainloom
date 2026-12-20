@@ -12,6 +12,8 @@ SELECT jsonb_build_object(
  'address',cl_address(address),'transactions_count',transactions_count::text,
  'total_gas_used',gas_used::text,'last_seen',last_seen)
 FROM recent
-WHERE ($2::bigint IS NULL OR (transactions_count,address)<($2,$3::bytea))
-ORDER BY CASE WHEN $4='total_gas_used' THEN gas_used ELSE transactions_count END DESC,address
+WHERE ($2::numeric IS NULL
+ OR (CASE WHEN $4='total_gas_used' THEN gas_used ELSE transactions_count END) < $2::numeric
+ OR ((CASE WHEN $4='total_gas_used' THEN gas_used ELSE transactions_count END) = $2::numeric AND address > $3::bytea))
+ORDER BY CASE WHEN $4='total_gas_used' THEN gas_used ELSE transactions_count END DESC, address ASC
 LIMIT $5 OFFSET $6
