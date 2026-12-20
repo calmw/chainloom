@@ -1,9 +1,9 @@
 //! Blockscout-compatible GraphQL queries over the indexed chain data.
 use crate::v2;
 use async_graphql::{
-    ComplexObject, Context, EmptyMutation, EmptySubscription, Interface, Object, Schema,
-    SimpleObject,
+    ComplexObject, Context, EmptyMutation, Interface, Object, Schema, SimpleObject, Subscription,
 };
+use futures_util::stream::{self, Stream};
 use axum::{Json, extract::State, http::StatusCode};
 use chainloom_query::Queries;
 use serde_json::Value;
@@ -186,34 +186,55 @@ impl Address {
         ctx: &Context<'_>,
         first: Option<i32>,
         count: Option<i32>,
+        after: Option<String>,
+        before: Option<String>,
     ) -> async_graphql::Result<TransactionConnection> {
         let limit = first.or(count).unwrap_or(10).clamp(1, 50) as i64;
-        let rows: Vec<Value> = sqlx::query_scalar(
-            "SELECT item FROM explorer_txs x WHERE EXISTS (SELECT FROM address_txs a WHERE a.address=$1 AND a.block_hash=x.block_hash AND a.tx_index=x.tx_index) ORDER BY height DESC, tx_index DESC LIMIT $2",
-        )
+        let (after_h, after_i) = cursor2(after.as_deref());
+        let (before_h, before_i) = cursor2(before.as_deref());
+        let backward = before.is_some() && after.is_none();
+        let sql = if backward {
+            "SELECT item FROM explorer_txs x WHERE EXISTS (SELECT FROM address_txs a WHERE a.address=$1 AND a.block_hash=x.block_hash AND a.tx_index=x.tx_index) AND ($3::bigint IS NULL OR height<$3 OR (height=$3 AND tx_index<$4)) AND ($5::bigint IS NULL OR height>$5 OR (height=$5 AND tx_index>$6)) ORDER BY height ASC, tx_index ASC LIMIT $2"
+        } else {
+            "SELECT item FROM explorer_txs x WHERE EXISTS (SELECT FROM address_txs a WHERE a.address=$1 AND a.block_hash=x.block_hash AND a.tx_index=x.tx_index) AND ($3::bigint IS NULL OR height<$3 OR (height=$3 AND tx_index<$4)) AND ($5::bigint IS NULL OR height>$5 OR (height=$5 AND tx_index>$6)) ORDER BY height DESC, tx_index DESC LIMIT $2"
+        };
+        let rows: Vec<Value> = sqlx::query_scalar(sql)
         .bind(v2::bytes(&self.hash, 20).map_err(|_| "invalid address")?)
-        .bind(limit)
+        .bind(limit + 1)
+        .bind(after_h)
+        .bind(after_i)
+        .bind(before_h)
+        .bind(before_i)
         .fetch_all(ctx.data::<PgPool>()?)
         .await
         .map_err(|_| "database unavailable")?;
-        Ok(tx_connection(rows.iter().map(transaction_from).collect()))
+        Ok(tx_connection(rows, limit, after.is_some(), backward))
     }
     async fn token_transfers(
         &self,
         ctx: &Context<'_>,
         first: Option<i32>,
         count: Option<i32>,
+        after: Option<String>,
+        before: Option<String>,
     ) -> async_graphql::Result<TransferConnection> {
         let limit = first.or(count).unwrap_or(10).clamp(1, 50) as i64;
-        let rows: Vec<Value> = sqlx::query_scalar(
-            "SELECT item FROM explorer_transfers WHERE sender=$1 OR recipient=$1 ORDER BY height DESC, tx_index DESC, log_index DESC LIMIT $2",
+        let rows = transfer_page(
+            ctx.data::<PgPool>()?,
+            false,
+            false,
+            Some(v2::bytes(&self.hash, 20).map_err(|_| "invalid address")?),
+            limit,
+            after.as_deref(),
+            before.as_deref(),
         )
-        .bind(v2::bytes(&self.hash, 20).map_err(|_| "invalid address")?)
-        .bind(limit)
-        .fetch_all(ctx.data::<PgPool>()?)
-        .await
-        .map_err(|_| "database unavailable")?;
-        Ok(transfer_connection(rows.iter().map(transfer).collect()))
+        .await?;
+        Ok(transfer_connection(
+            rows,
+            limit,
+            after.is_some(),
+            before.is_some() && after.is_none(),
+        ))
     }
 }
 
@@ -226,34 +247,66 @@ impl Transaction {
         &self,
         ctx: &Context<'_>,
         first: Option<i32>,
+        after: Option<String>,
+        before: Option<String>,
     ) -> async_graphql::Result<TransferConnection> {
         let limit = first.unwrap_or(10).clamp(1, 50) as i64;
-        let rows: Vec<Value> = sqlx::query_scalar(
-            "SELECT item FROM explorer_transfers WHERE tx_hash=$1 ORDER BY log_index LIMIT $2",
+        let rows = transfer_page(
+            ctx.data::<PgPool>()?,
+            true,
+            false,
+            Some(v2::bytes(&self.hash, 32).map_err(|_| "invalid transaction hash")?),
+            limit,
+            after.as_deref(),
+            before.as_deref(),
         )
-        .bind(v2::bytes(&self.hash, 32).map_err(|_| "invalid transaction hash")?)
-        .bind(limit)
-        .fetch_all(ctx.data::<PgPool>()?)
-        .await
-        .map_err(|_| "database unavailable")?;
-        Ok(transfer_connection(rows.iter().map(transfer).collect()))
+        .await?;
+        Ok(transfer_connection(
+            rows,
+            limit,
+            after.is_some(),
+            before.is_some() && after.is_none(),
+        ))
     }
     async fn internal_transactions(
         &self,
         ctx: &Context<'_>,
         first: Option<i32>,
+        after: Option<String>,
+        before: Option<String>,
     ) -> async_graphql::Result<InternalConnection> {
         let limit = first.unwrap_or(10).clamp(1, 50) as i64;
-        let rows: Vec<Value> = sqlx::query_scalar(
-            "SELECT item FROM explorer_internal WHERE tx_hash=$1 ORDER BY trace_index LIMIT $2",
-        )
+        let after_i = after
+            .as_deref()
+            .and_then(|c| c.rsplit(':').next())
+            .and_then(|v| v.parse::<i64>().ok());
+        let before_i = before
+            .as_deref()
+            .and_then(|c| c.rsplit(':').next())
+            .and_then(|v| v.parse::<i64>().ok());
+        let backward = before.is_some() && after.is_none();
+        let sql = if backward {
+            "SELECT item FROM explorer_internal WHERE tx_hash=$1 AND ($3::bigint IS NULL OR trace_index>$3) AND ($4::bigint IS NULL OR trace_index<$4) ORDER BY trace_index DESC LIMIT $2"
+        } else {
+            "SELECT item FROM explorer_internal WHERE tx_hash=$1 AND ($3::bigint IS NULL OR trace_index>$3) AND ($4::bigint IS NULL OR trace_index<$4) ORDER BY trace_index LIMIT $2"
+        };
+        let mut rows: Vec<Value> = sqlx::query_scalar(sql)
         .bind(v2::bytes(&self.hash, 32).map_err(|_| "invalid transaction hash")?)
-        .bind(limit)
+        .bind(limit + 1)
+        .bind(after_i)
+        .bind(before_i)
         .fetch_all(ctx.data::<PgPool>()?)
         .await
         .map_err(|_| "database unavailable")?;
+        let more = rows.len() as i64 > limit;
+        rows.truncate(limit as usize);
+        if backward {
+            rows.reverse();
+        }
         Ok(internal_connection(
-            rows.iter().map(internal_from).collect(),
+            rows,
+            if backward { before.is_some() } else { more },
+            if backward { more } else { after.is_some() },
         ))
     }
     async fn logs(&self, ctx: &Context<'_>, count: Option<i32>) -> async_graphql::Result<Vec<Log>> {
@@ -351,17 +404,26 @@ impl Root {
         token_contract_address_hash: String,
         first: Option<i32>,
         count: Option<i32>,
+        after: Option<String>,
+        before: Option<String>,
     ) -> async_graphql::Result<TransferConnection> {
         let limit = first.or(count).unwrap_or(50).clamp(1, 50) as i64;
-        let rows: Vec<Value> = sqlx::query_scalar(
-            "SELECT item FROM explorer_transfers WHERE contract=$1 ORDER BY height DESC,tx_index DESC,log_index DESC LIMIT $2",
+        let rows = transfer_page(
+            ctx.data::<PgPool>()?,
+            false,
+            true,
+            Some(v2::bytes(&token_contract_address_hash, 20).map_err(|_| "invalid token")?),
+            limit,
+            after.as_deref(),
+            before.as_deref(),
         )
-        .bind(v2::bytes(&token_contract_address_hash, 20).map_err(|_| "invalid token")?)
-        .bind(limit)
-        .fetch_all(ctx.data::<PgPool>()?)
-        .await
-        .map_err(|_| "database unavailable")?;
-        Ok(transfer_connection(rows.iter().map(transfer).collect()))
+        .await?;
+        Ok(transfer_connection(
+            rows,
+            limit,
+            after.is_some(),
+            before.is_some() && after.is_none(),
+        ))
     }
     async fn node(&self, ctx: &Context<'_>, id: String) -> async_graphql::Result<Option<Node>> {
         let raw = id;
@@ -408,12 +470,104 @@ pub async fn handle(
     Json(request): Json<async_graphql::Request>,
 ) -> Result<Json<async_graphql::Response>, StatusCode> {
     let pool = q.ok_or(StatusCode::SERVICE_UNAVAILABLE)?.0.pool().clone();
-    let schema = Schema::build(Root, EmptyMutation, EmptySubscription)
+    Ok(Json(schema(pool).execute(request).await))
+}
+
+fn schema(pool: PgPool) -> Schema<Root, EmptyMutation, Events> {
+    Schema::build(Root, EmptyMutation, Events)
         .limit_depth(8)
         .limit_complexity(500)
         .data(pool)
-        .finish();
-    Ok(Json(schema.execute(request).await))
+        .finish()
+}
+
+struct Events;
+
+#[Subscription]
+impl Events {
+    async fn token_transfers(
+        &self,
+        ctx: &Context<'_>,
+    ) -> async_graphql::Result<impl Stream<Item = TokenTransfer>> {
+        let pool = ctx.data::<PgPool>()?.clone();
+        Ok(stream::unfold((pool, None::<String>), |(pool, seen)| async move {
+            loop {
+                tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+                let row: Option<Value> = sqlx::query_scalar(
+                    "SELECT item FROM explorer_transfers ORDER BY height DESC, tx_index DESC, log_index DESC LIMIT 1",
+                )
+                .fetch_optional(&pool)
+                .await
+                .ok()
+                .flatten();
+                let Some(row) = row else { continue };
+                let key = format!(
+                    "{}:{}:{}",
+                    row["block_number"], row["transaction_index"], row["log_index"]
+                );
+                if seen.as_deref() == Some(key.as_str()) {
+                    continue;
+                }
+                return Some((transfer(&row), (pool, Some(key))));
+            }
+        }))
+    }
+}
+
+pub async fn upgrade(
+    State(q): State<Option<Queries>>,
+    ws: axum::extract::WebSocketUpgrade,
+) -> Result<axum::response::Response, StatusCode> {
+    let pool = q.ok_or(StatusCode::SERVICE_UNAVAILABLE)?.0.pool().clone();
+    Ok(ws.on_upgrade(move |socket| graphql_socket(socket, pool)))
+}
+
+async fn graphql_socket(mut socket: axum::extract::ws::WebSocket, pool: PgPool) {
+    use axum::extract::ws::Message;
+    use futures_util::StreamExt;
+    let schema = schema(pool);
+    while let Some(Ok(Message::Text(text))) = socket.recv().await {
+        let Ok(frame) = serde_json::from_str::<Value>(&text) else {
+            continue;
+        };
+        match frame["type"].as_str() {
+            Some("connection_init") => {
+                let _ = socket
+                    .send(Message::Text(
+                        json_text(&serde_json::json!({"type":"connection_ack"})).into(),
+                    ))
+                    .await;
+            }
+            Some("ping") => {
+                let _ = socket
+                    .send(Message::Text(
+                        json_text(&serde_json::json!({"type":"pong"})).into(),
+                    ))
+                    .await;
+            }
+            Some("subscribe") => {
+                let id = frame["id"].as_str().unwrap_or("1").to_owned();
+                let query = frame["payload"]["query"].as_str().unwrap_or("").to_owned();
+                let mut stream = schema.execute_stream(async_graphql::Request::new(query));
+                while let Some(response) = stream.next().await {
+                    let payload = serde_json::to_value(&response).unwrap_or(Value::Null);
+                    let message = serde_json::json!({"id": id, "type": "next", "payload": payload});
+                    if socket
+                        .send(Message::Text(json_text(&message).into()))
+                        .await
+                        .is_err()
+                    {
+                        return;
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+fn json_text(value: &Value) -> String {
+    value.to_string()
 }
 
 fn field(v: &Value, k: &str) -> String {
@@ -499,52 +653,173 @@ fn internal_from(v: &Value) -> InternalTransaction {
         error: v["error"].as_str().map(str::to_owned),
     }
 }
-fn tx_connection(nodes: Vec<Transaction>) -> TransactionConnection {
-    let edges = nodes
+fn page_slice(mut rows: Vec<Value>, limit: i64, backward: bool) -> (Vec<Value>, bool) {
+    let more = rows.len() as i64 > limit;
+    rows.truncate(limit as usize);
+    if backward {
+        rows.reverse();
+    }
+    (rows, more)
+}
+fn tx_connection(rows: Vec<Value>, limit: i64, previous: bool, backward: bool) -> TransactionConnection {
+    let (rows, more) = page_slice(rows, limit, backward);
+    let edges = rows
         .into_iter()
-        .map(|node| TransactionEdge {
-            cursor: format!("{}:{}", node.block_number, node.hash),
-            node,
+        .map(|row| {
+            let node = transaction_from(&row);
+            TransactionEdge {
+                cursor: format!("{}:{}", node.block_number, row["position"].as_i64().unwrap_or(0)),
+                node,
+            }
         })
         .collect::<Vec<_>>();
     TransactionConnection {
-        page_info: page_info(&edges.iter().map(|e| e.cursor.clone()).collect::<Vec<_>>()),
+        page_info: page_info(
+            &edges.iter().map(|e| e.cursor.clone()).collect::<Vec<_>>(),
+            if backward { true } else { more },
+            if backward { more } else { previous },
+        ),
         edges,
     }
 }
-fn transfer_connection(nodes: Vec<TokenTransfer>) -> TransferConnection {
-    let edges = nodes
+fn transfer_connection(
+    rows: Vec<Value>,
+    limit: i64,
+    previous: bool,
+    backward: bool,
+) -> TransferConnection {
+    let (rows, more) = page_slice(rows, limit, backward);
+    let edges = rows
         .into_iter()
-        .map(|node| TransferEdge {
-            cursor: format!("{}:{}", node.transaction_hash, node.log_index),
-            node,
+        .map(|row| {
+            let node = transfer(&row);
+            TransferEdge {
+                cursor: format!(
+                    "{}:{}:{}",
+                    node.block_number,
+                    row["transaction_index"].as_i64().unwrap_or(0),
+                    node.log_index
+                ),
+                node,
+            }
         })
         .collect::<Vec<_>>();
     TransferConnection {
-        page_info: page_info(&edges.iter().map(|e| e.cursor.clone()).collect::<Vec<_>>()),
+        page_info: page_info(
+            &edges.iter().map(|e| e.cursor.clone()).collect::<Vec<_>>(),
+            if backward { true } else { more },
+            if backward { more } else { previous },
+        ),
         edges,
     }
 }
-fn internal_connection(nodes: Vec<InternalTransaction>) -> InternalConnection {
-    let edges = nodes
+fn internal_connection(rows: Vec<Value>, more: bool, previous: bool) -> InternalConnection {
+    let edges = rows
         .into_iter()
-        .map(|node| InternalEdge {
-            cursor: format!("{}:{}", node.transaction_hash, node.index),
-            node,
+        .map(|row| {
+            let node = internal_from(&row);
+            InternalEdge {
+                cursor: format!("{}:{}", node.transaction_hash, node.index),
+                node,
+            }
         })
         .collect::<Vec<_>>();
     InternalConnection {
-        page_info: page_info(&edges.iter().map(|e| e.cursor.clone()).collect::<Vec<_>>()),
+        page_info: page_info(
+            &edges.iter().map(|e| e.cursor.clone()).collect::<Vec<_>>(),
+            more,
+            previous,
+        ),
         edges,
     }
 }
-fn page_info(cursors: &[String]) -> PageInfo {
+fn page_info(cursors: &[String], next: bool, previous: bool) -> PageInfo {
     PageInfo {
-        has_next_page: false,
-        has_previous_page: false,
+        has_next_page: next,
+        has_previous_page: previous,
         start_cursor: cursors.first().cloned(),
         end_cursor: cursors.last().cloned(),
     }
+}
+fn cursor2(cursor: Option<&str>) -> (Option<i64>, Option<i64>) {
+    let Some(cursor) = cursor else {
+        return (None, None);
+    };
+    let mut parts = cursor.split(':');
+    (
+        parts.next().and_then(|v| v.parse().ok()),
+        parts.next().and_then(|v| v.parse().ok()),
+    )
+}
+fn cursor3(cursor: Option<&str>) -> (Option<i64>, Option<i64>, Option<i64>) {
+    let Some(cursor) = cursor else {
+        return (None, None, None);
+    };
+    let mut parts = cursor.split(':');
+    (
+        parts.next().and_then(|v| v.parse().ok()),
+        parts.next().and_then(|v| v.parse().ok()),
+        parts.next().and_then(|v| v.parse().ok()),
+    )
+}
+async fn transfer_page(
+    pool: &PgPool,
+    by_tx: bool,
+    by_token: bool,
+    key: Option<Vec<u8>>,
+    limit: i64,
+    after: Option<&str>,
+    before: Option<&str>,
+) -> async_graphql::Result<Vec<Value>> {
+    if by_tx {
+        let (_, _, al) = cursor3(after);
+        let (_, _, bl) = cursor3(before);
+        let after_i = after.and_then(|c| c.parse::<i64>().ok()).or(al);
+        let before_i = before.and_then(|c| c.parse::<i64>().ok()).or(bl);
+        let backward = before.is_some() && after.is_none();
+        let sql = if backward {
+            "SELECT item FROM explorer_transfers WHERE tx_hash=$1 AND ($3::bigint IS NULL OR log_index>$3) AND ($4::bigint IS NULL OR log_index<$4) ORDER BY log_index DESC LIMIT $2"
+        } else {
+            "SELECT item FROM explorer_transfers WHERE tx_hash=$1 AND ($3::bigint IS NULL OR log_index>$3) AND ($4::bigint IS NULL OR log_index<$4) ORDER BY log_index LIMIT $2"
+        };
+        return sqlx::query_scalar(sql)
+        .bind(key)
+        .bind(limit + 1)
+        .bind(after_i)
+        .bind(before_i)
+        .fetch_all(pool)
+        .await
+        .map_err(|_| "database unavailable".into());
+    }
+    let (ah, ai, al) = cursor3(after);
+    let (bh, bi, bl) = cursor3(before);
+    let backward = before.is_some() && after.is_none();
+    let sql = match (by_token, backward) {
+        (true, true) => {
+            "SELECT item FROM explorer_transfers WHERE contract=$1 AND ($3::bigint IS NULL OR height<$3 OR (height=$3 AND tx_index<$4) OR (height=$3 AND tx_index=$4 AND log_index<$5)) AND ($6::bigint IS NULL OR height>$6 OR (height=$6 AND tx_index>$7) OR (height=$6 AND tx_index=$7 AND log_index>$8)) ORDER BY height ASC, tx_index ASC, log_index ASC LIMIT $2"
+        }
+        (true, false) => {
+            "SELECT item FROM explorer_transfers WHERE contract=$1 AND ($3::bigint IS NULL OR height<$3 OR (height=$3 AND tx_index<$4) OR (height=$3 AND tx_index=$4 AND log_index<$5)) AND ($6::bigint IS NULL OR height>$6 OR (height=$6 AND tx_index>$7) OR (height=$6 AND tx_index=$7 AND log_index>$8)) ORDER BY height DESC, tx_index DESC, log_index DESC LIMIT $2"
+        }
+        (false, true) => {
+            "SELECT item FROM explorer_transfers WHERE (sender=$1 OR recipient=$1) AND ($3::bigint IS NULL OR height<$3 OR (height=$3 AND tx_index<$4) OR (height=$3 AND tx_index=$4 AND log_index<$5)) AND ($6::bigint IS NULL OR height>$6 OR (height=$6 AND tx_index>$7) OR (height=$6 AND tx_index=$7 AND log_index>$8)) ORDER BY height ASC, tx_index ASC, log_index ASC LIMIT $2"
+        }
+        (false, false) => {
+            "SELECT item FROM explorer_transfers WHERE (sender=$1 OR recipient=$1) AND ($3::bigint IS NULL OR height<$3 OR (height=$3 AND tx_index<$4) OR (height=$3 AND tx_index=$4 AND log_index<$5)) AND ($6::bigint IS NULL OR height>$6 OR (height=$6 AND tx_index>$7) OR (height=$6 AND tx_index=$7 AND log_index>$8)) ORDER BY height DESC, tx_index DESC, log_index DESC LIMIT $2"
+        }
+    };
+    sqlx::query_scalar(sql)
+        .bind(key)
+        .bind(limit + 1)
+        .bind(ah)
+        .bind(ai)
+        .bind(al)
+        .bind(bh)
+        .bind(bi)
+        .bind(bl)
+        .fetch_all(pool)
+        .await
+        .map_err(|_| "database unavailable".into())
 }
 
 async fn load_address(pool: &PgPool, hash: &str) -> async_graphql::Result<Address> {

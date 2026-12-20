@@ -56,3 +56,6 @@ GRANT SELECT ON balance_snapshots TO chainloom_indexer;
 GRANT SELECT ON secondary_market_history TO chainloom_api;
 GRANT SELECT ON state_changes,state_change_blocks TO chainloom_api;
 GRANT EXECUTE ON FUNCTION project_changes(bytea,jsonb) TO chainloom_indexer,chainloom_worker;
+GRANT SELECT ON explorer_tokens,explorer_transfers,explorer_instances TO chainloom_api,chainloom_indexer;
+GRANT SELECT,INSERT,UPDATE,DELETE ON imported_token_info,audit_reports,scam_badges,blob_bodies TO chainloom_api;
+GRANT USAGE,SELECT ON SEQUENCE audit_reports_id_seq TO chainloom_api;

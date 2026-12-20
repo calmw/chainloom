@@ -66,15 +66,26 @@ pub async fn scan(
  .bind(address()?).bind(parse("startblock",0)?).bind(parse("endblock",i64::MAX)?).bind(arg("sort")=="asc").bind(count).bind((page_no-1)*count).fetch_all(p).await.map_err(v2::db)?;
  Some(Value::Array(items))
  }
- ("account","txlistinternal")=>{
+ ("account","listaccounts")=>{
  let (count,page_no)=page()?;
- let items=sqlx::query_scalar::<_,Value>("SELECT jsonb_build_object('blockNumber',height::text,'timeStamp',extract(epoch FROM (item->>'timestamp')::timestamptz)::bigint::text,'hash',cl_hex(tx_hash),'from',cl_hex(from_address),'to',coalesce(cl_hex(to_address),''),'value',value::text,'type',lower(kind),'gasUsed',gas_used::text,'isError',CASE WHEN error IS NULL THEN '0' ELSE '1' END) FROM explorer_internal WHERE (from_address=$1 OR to_address=$1) AND height BETWEEN $2 AND $3 ORDER BY height DESC,tx_index DESC,trace_index DESC LIMIT $4 OFFSET $5")
- .bind(address()?).bind(parse("startblock",0)?).bind(parse("endblock",i64::MAX)?).bind(count).bind((page_no-1)*count).fetch_all(p).await.map_err(v2::db)?;
+ let items=sqlx::query_scalar::<_,Value>("SELECT jsonb_build_object('address',cl_hex(address),'balance',value::text,'stale',false) FROM current_balances WHERE contract IS NULL ORDER BY address LIMIT $1 OFFSET $2")
+ .bind(count).bind((page_no-1)*count).fetch_all(p).await.map_err(v2::db)?;
  Some(Value::Array(items))
  }
- ("account",kind @ ("tokentx"|"tokennfttx"|"token1155tx"))=>{
+ ("account","txlistinternal")=>{
  let (count,page_no)=page()?;
- let standard=match kind{"tokentx"=>"ERC-20","tokennfttx"=>"ERC-721",_=>"ERC-1155"};
+ let items=if !arg("txhash").is_empty(){
+  sqlx::query_scalar::<_,Value>("SELECT jsonb_build_object('blockNumber',height::text,'timeStamp',extract(epoch FROM (item->>'timestamp')::timestamptz)::bigint::text,'hash',cl_hex(tx_hash),'from',cl_hex(from_address),'to',coalesce(cl_hex(to_address),''),'value',value::text,'type',lower(kind),'gasUsed',gas_used::text,'isError',CASE WHEN error IS NULL THEN '0' ELSE '1' END) FROM explorer_internal WHERE tx_hash=$1 ORDER BY trace_index LIMIT $2 OFFSET $3")
+  .bind(v2::bytes(arg("txhash"),32)?).bind(count).bind((page_no-1)*count).fetch_all(p).await.map_err(v2::db)?
+ }else{
+  sqlx::query_scalar::<_,Value>("SELECT jsonb_build_object('blockNumber',height::text,'timeStamp',extract(epoch FROM (item->>'timestamp')::timestamptz)::bigint::text,'hash',cl_hex(tx_hash),'from',cl_hex(from_address),'to',coalesce(cl_hex(to_address),''),'value',value::text,'type',lower(kind),'gasUsed',gas_used::text,'isError',CASE WHEN error IS NULL THEN '0' ELSE '1' END) FROM explorer_internal WHERE (from_address=$1 OR to_address=$1) AND height BETWEEN $2 AND $3 ORDER BY height DESC,tx_index DESC,trace_index DESC LIMIT $4 OFFSET $5")
+  .bind(address()?).bind(parse("startblock",0)?).bind(parse("endblock",i64::MAX)?).bind(count).bind((page_no-1)*count).fetch_all(p).await.map_err(v2::db)?
+ };
+ Some(Value::Array(items))
+ }
+ ("account",kind @ ("tokentx"|"tokennfttx"|"token1155tx"|"token404tx"|"token7984tx"))=>{
+ let (count,page_no)=page()?;
+ let standard=match kind{"tokentx"=>"ERC-20","tokennfttx"=>"ERC-721","token404tx"=>"ERC-404","token7984tx"=>"ERC-7984",_=>"ERC-1155"};
  let items=sqlx::query_scalar::<_,Value>("SELECT jsonb_build_object('blockNumber',height::text,'timeStamp',extract(epoch FROM timestamp)::bigint::text,'hash',cl_hex(tx_hash),'from',cl_hex(sender),'to',cl_hex(recipient),'contractAddress',cl_hex(contract),'value',amount::text,'tokenID',token_id::text,'tokenName',item->'token'->>'name','tokenSymbol',item->'token'->>'symbol','tokenDecimal',item->'token'->>'decimals') FROM explorer_transfers WHERE (sender=$1 OR recipient=$1) AND standard=$2 AND height BETWEEN $3 AND $4 ORDER BY height DESC,tx_index DESC,log_index DESC LIMIT $5 OFFSET $6")
  .bind(address()?).bind(standard).bind(parse("startblock",0)?).bind(parse("endblock",i64::MAX)?).bind(count).bind((page_no-1)*count).fetch_all(p).await.map_err(v2::db)?;
  Some(Value::Array(items))
@@ -115,7 +126,13 @@ pub async fn scan(
   .bind(parse_block(arg("fromBlock"))?).bind(parse_block(arg("toBlock"))?).fetch_all(p).await.map_err(v2::db)?;
   Some(Value::Array(items))
  }
- ("stats","ethsupply")|("stats","coinsupply")=>sqlx::query_scalar::<_,String>("SELECT coalesce(sum(value),0)::text FROM current_balances WHERE contract IS NULL").fetch_optional(p).await.map_err(v2::db)?.map(Value::String),
+ ("stats","ethsupply")|("stats","coinsupply")|("stats","ethsupplyexchange")=>sqlx::query_scalar::<_,String>("SELECT coalesce(sum(value),0)::text FROM current_balances WHERE contract IS NULL").fetch_optional(p).await.map_err(v2::db)?.map(Value::String),
+ ("stats","totalfees")=>{
+  if arg("date").is_empty(){return fail("Required date input is missing.");}
+  sqlx::query_scalar::<_,String>("SELECT coalesce(sum(r.gas_used*coalesce(r.effective_gas_price,t.gas_price)),0)::text FROM blocks b JOIN canonical_transactions c ON c.block_hash=b.hash JOIN transactions t USING(tx_hash) JOIN receipts r ON r.block_hash=c.block_hash AND r.tx_index=c.tx_index WHERE b.canonical AND (b.timestamp AT TIME ZONE 'UTC')::date=$1::date")
+  .bind(arg("date")).fetch_optional(p).await.map_err(v2::db)?.map(Value::String)
+ }
+ ("stats","getepoch")|("celo","getepoch")=>Some(json!({"epoch":null})),
  ("stats","ethprice")|("stats","coinprice")=>sqlx::query_scalar("SELECT jsonb_build_object('ethusd',closing_price::text,'ethusd_timestamp',extract(epoch FROM day::timestamp)::bigint::text) FROM native_market_history ORDER BY day DESC LIMIT 1").fetch_optional(p).await.map_err(v2::db)?,
  ("stats","dailytx")|("stats","dailytransactions")=>{
   let items=sqlx::query_scalar::<_,Value>("SELECT jsonb_build_object('unixTimeStamp',extract(epoch FROM day)::bigint,'transactionCount',n) FROM (SELECT date_trunc('day',b.timestamp) AS day, count(*) AS n FROM blocks b JOIN canonical_transactions c ON c.block_hash=b.hash WHERE b.canonical GROUP BY 1 ORDER BY 1 DESC LIMIT 100) d").fetch_all(p).await.map_err(v2::db)?;
@@ -146,6 +163,30 @@ pub async fn scan(
  }
  ("token","gettoken")|("token","tokeninfo")=>sqlx::query_scalar("SELECT jsonb_build_array(jsonb_build_object('contractAddress',item->>'address_hash','tokenName',name,'symbol',symbol,'divisor',item->>'decimals','tokenType',standard,'totalSupply',item->>'total_supply','holdersCount',item->>'holders_count')) FROM explorer_tokens WHERE contract=$1").bind(v2::bytes(arg("contractaddress"),20)?).fetch_optional(p).await.map_err(v2::db)?,
  ("token","tokenholdercount")=>sqlx::query_scalar::<_,String>("SELECT count(DISTINCT address)::text FROM current_balances WHERE contract=$1 AND value>0").bind(v2::bytes(arg("contractaddress"),20)?).fetch_optional(p).await.map_err(v2::db)?.map(Value::String),
+ ("token","gettokenholders")=>{
+  let (count,page_no)=page()?;
+  let items=sqlx::query_scalar::<_,Value>("SELECT jsonb_build_object('address',cl_hex(address),'value',value::text) FROM current_balances WHERE contract=$1 AND value>0 AND token_id IS NULL ORDER BY value DESC, address LIMIT $2 OFFSET $3")
+  .bind(v2::bytes(arg("contractaddress"),20)?).bind(count).bind((page_no-1)*count).fetch_all(p).await.map_err(v2::db)?;
+  Some(Value::Array(items))
+ }
+ ("token","tokenholderlist")=>{
+  let (count,page_no)=page()?;
+  let items=sqlx::query_scalar::<_,Value>("SELECT jsonb_build_object('TokenHolderAddress',cl_hex(address),'TokenHolderQuantity',value::text) FROM current_balances WHERE contract=$1 AND value>0 AND token_id IS NULL ORDER BY value DESC, address LIMIT $2 OFFSET $3")
+  .bind(v2::bytes(arg("contractaddress"),20)?).bind(count).bind((page_no-1)*count).fetch_all(p).await.map_err(v2::db)?;
+  Some(Value::Array(items))
+ }
+ ("token","bridgedtokenlist")=>Some(json!([])),
+ ("contract","checkverifystatus")=>{
+  let guid=arg("guid");
+  let verified:bool=sqlx::query_scalar("SELECT exists(SELECT FROM current_verifications WHERE address=$1)")
+   .bind(v2::bytes(guid,20).or_else(|_| v2::bytes(arg("address"),20))?).fetch_one(p).await.map_err(v2::db)?;
+  Some(Value::String(if verified {"Pass - Verified".into()} else {"Pending in queue".into()}))
+ }
+ ("contract","verifysourcecode")=>{
+  let verified:bool=sqlx::query_scalar("SELECT exists(SELECT FROM current_verifications WHERE address=$1)")
+   .bind(v2::bytes(arg("contractaddress").if_empty(arg("addressHash")),20)?).fetch_one(p).await.map_err(v2::db)?;
+  if verified { Some(Value::String(arg("contractaddress").if_empty(arg("addressHash")).to_ascii_lowercase())) } else { return fail("Contract source code not verified"); }
+ }
  ("block","eth_block_number")|("proxy","eth_blockNumber")=>{
  let n:Option<String>=sqlx::query_scalar("SELECT '0x'||to_hex(live_height) FROM chain_state WHERE live_height IS NOT NULL").fetch_optional(p).await.map_err(v2::db)?;
  return Ok(Json(json!({"jsonrpc":"2.0","id":1,"result":n})))

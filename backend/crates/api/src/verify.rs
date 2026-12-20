@@ -103,6 +103,8 @@ async fn standard_input(
     let invalid = StatusCode::UNPROCESSABLE_ENTITY;
     let mut name = "Contract".to_string();
     let mut compiler_version = None;
+    let mut optimizer_runs = None;
+    let mut evm_version = None;
     let mut sources = BTreeMap::new();
     if headers
         .get(CONTENT_TYPE)
@@ -120,31 +122,55 @@ async fn standard_input(
             } else if key == "compiler_version" {
                 compiler_version = Some(String::from_utf8_lossy(&bytes).into_owned());
             } else if key == "files" || key == "files[]" {
-                extract_sources(&bytes, &mut sources)?;
+                read_standard_json(
+                    &bytes,
+                    &mut sources,
+                    &mut name,
+                    &mut compiler_version,
+                    &mut optimizer_runs,
+                    &mut evm_version,
+                    false,
+                )?;
             }
         }
     } else {
         let body = axum::body::to_bytes(request.into_body(), 512 * 1024)
             .await
             .map_err(|_| invalid)?;
-        extract_sources(&body, &mut sources)?;
+        read_standard_json(
+            &body,
+            &mut sources,
+            &mut name,
+            &mut compiler_version,
+            &mut optimizer_runs,
+            &mut evm_version,
+            true,
+        )?;
     }
     if sources.is_empty() {
         return Err(invalid);
     }
-    let file = sources.keys().next().cloned().ok_or(invalid)?;
+    let file = source_file(&sources, &name);
     Ok(json!({
         "address": format!("{address:#x}"),
         "file": file,
         "contract": name,
         "sources": sources,
-        "optimizer_runs": null,
+        "optimizer_runs": optimizer_runs,
         "compiler_version": compiler_version,
-        "evm_version": null
+        "evm_version": evm_version
     }))
 }
 
-fn extract_sources(bytes: &[u8], sources: &mut BTreeMap<String, String>) -> Result<(), StatusCode> {
+fn read_standard_json(
+    bytes: &[u8],
+    sources: &mut BTreeMap<String, String>,
+    name: &mut String,
+    compiler_version: &mut Option<String>,
+    optimizer_runs: &mut Option<u64>,
+    evm_version: &mut Option<String>,
+    take_name: bool,
+) -> Result<(), StatusCode> {
     let invalid = StatusCode::UNPROCESSABLE_ENTITY;
     let input: Value = serde_json::from_slice(bytes).map_err(|_| invalid)?;
     let files = input["sources"].as_object().ok_or(invalid)?;
@@ -152,7 +178,34 @@ fn extract_sources(bytes: &[u8], sources: &mut BTreeMap<String, String>) -> Resu
         let content = item["content"].as_str().ok_or(invalid)?;
         sources.insert(path.clone(), content.to_string());
     }
+    if take_name && let Some(contract) = input["contract_name"].as_str().filter(|v| !v.is_empty()) {
+        *name = contract.to_string();
+    }
+    if compiler_version.is_none()
+        && let Some(version) = input["compiler_version"].as_str().filter(|v| !v.is_empty())
+    {
+        *compiler_version = Some(version.to_string());
+    }
+    if input["settings"]["optimizer"]["enabled"].as_bool() == Some(true) {
+        *optimizer_runs = input["settings"]["optimizer"]["runs"].as_u64().or(Some(200));
+    }
+    if let Some(evm) = input["settings"]["evmVersion"]
+        .as_str()
+        .filter(|v| !v.is_empty())
+    {
+        *evm_version = Some(evm.to_string());
+    }
     Ok(())
+}
+
+fn source_file(sources: &BTreeMap<String, String>, contract: &str) -> String {
+    let needle = format!("contract {contract}");
+    sources
+        .iter()
+        .find(|(_, content)| content.contains(&needle))
+        .map(|(path, _)| path.clone())
+        .or_else(|| sources.keys().next().cloned())
+        .unwrap_or_else(|| "Contract.sol".into())
 }
 
 fn optimizer_runs(req: &Value) -> Option<u64> {
@@ -166,4 +219,33 @@ fn optimizer_runs(req: &Value) -> Option<u64> {
                 .or(req["optimization_runs"].as_u64())
                 .unwrap_or(200)
         })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn standard_json_keeps_compiler_settings() {
+        let mut sources = BTreeMap::new();
+        let mut name = "Contract".into();
+        let mut compiler = None;
+        let mut runs = None;
+        let mut evm = None;
+        read_standard_json(
+            br#"{"contract_name":"CacheMulti","compiler_version":"v0.8.30+commit.73712a01","sources":{"Lib.sol":{"content":"library CacheLib {}"},"CacheMulti.sol":{"content":"contract CacheMulti {}"}},"settings":{"optimizer":{"enabled":true,"runs":200},"evmVersion":"paris"}}"#,
+            &mut sources,
+            &mut name,
+            &mut compiler,
+            &mut runs,
+            &mut evm,
+            true,
+        )
+        .unwrap();
+        assert_eq!(name, "CacheMulti");
+        assert_eq!(compiler.as_deref(), Some("v0.8.30+commit.73712a01"));
+        assert_eq!(runs, Some(200));
+        assert_eq!(evm.as_deref(), Some("paris"));
+        assert_eq!(source_file(&sources, &name), "CacheMulti.sol");
+    }
 }

@@ -13,4 +13,4 @@ set -C
     esac
   done < .env.example
 } > .env || exit 1
-echo '请填写 .env 中的 RPC_URL、CHAIN_ID、GENESIS_HASH 和 START_HEIGHT'
+echo '请填写 .env 中的 RPC_URL、NETWORK_RPC_URL、CHAIN_ID、GENESIS_HASH 和 START_HEIGHT'

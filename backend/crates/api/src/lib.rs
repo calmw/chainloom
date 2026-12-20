@@ -8,11 +8,14 @@ mod account;
 mod channels;
 mod compat;
 mod csv;
+mod eth_rpc;
 mod extra;
+mod gaps;
 mod graphql;
 mod metrics;
 mod proxy;
 mod read;
+mod resources;
 mod revert;
 mod services;
 mod v2;
@@ -40,9 +43,23 @@ pub fn router(queries: Option<Queries>) -> Router {
             "/api/v1/contracts/{address}/read",
             axum::routing::post(read::call),
         )
+        .route("/api/eth-rpc", axum::routing::post(eth_rpc::handle))
         .route("/api", get(compat::scan))
+        .route("/api/gas-price-oracle", get(gaps::gas_price_oracle))
+        .route("/api/v1/gas-price-oracle", get(gaps::gas_price_oracle))
         .route("/api/v1/graphql", axum::routing::post(compat::graphql))
         .route("/graphql", axum::routing::post(compat::graphql))
+        .route("/api/v1/graphql/websocket", get(graphql::upgrade))
+        .route(
+            "/api/v2/scam-badge-addresses",
+            get(gaps::badges_get)
+                .post(gaps::badges_post)
+                .delete(gaps::badges_delete),
+        )
+        .route(
+            "/api/v2/import/smart-contracts/{address}",
+            get(gaps::import_search),
+        )
         .route("/api/v1/search", get(extra::v1_search))
         .route("/downloadFile", get(services::download))
         .route("/api/v1/{*path}", get(services::get).post(services::post))
@@ -90,7 +107,10 @@ pub fn router(queries: Option<Queries>) -> Router {
         )
         .route(
             "/api/v2/{*path}",
-            get(v2::handler).post(extra::write).patch(extra::write),
+            get(v2::handler)
+                .post(extra::write)
+                .patch(extra::write)
+                .delete(extra::write),
         )
         .layer(axum::middleware::from_fn_with_state(
             queries.clone(),
@@ -248,5 +268,9 @@ mod tests {
         assert!(text.contains("chainloom_http_requests_total"));
         assert!(text.contains("route=\"/health/live\""));
         assert!(!text.contains("route=\"/metrics\""));
+        #[cfg(unix)]
+        assert!(text.contains("chainloom_filesystem_size_bytes"));
+        #[cfg(target_os = "linux")]
+        assert!(text.contains("chainloom_process_resident_memory_bytes"));
     }
 }

@@ -96,6 +96,7 @@ pub async fn export(request: Request) -> Response {
     {
         return StatusCode::NOT_FOUND.into_response();
     }
+    crate::resources::refresh();
     let body = HANDLE
         .get()
         .map(PrometheusHandle::render)

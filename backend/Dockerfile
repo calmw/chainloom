@@ -1,13 +1,18 @@
+# syntax=docker/dockerfile:1
 FROM rust:1.95-bookworm AS builder
 WORKDIR /src
 COPY Cargo.toml Cargo.lock ./
 COPY migrations migrations
 COPY crates crates
-RUN cargo build --locked --release -p chainloom
+RUN --mount=type=cache,target=/usr/local/cargo/registry \
+    --mount=type=cache,target=/usr/local/cargo/git \
+    --mount=type=cache,target=/src/target \
+    cargo build --locked --release -p chainloom \
+    && cp /src/target/release/chainloom /chainloom
 
 FROM debian:bookworm-slim AS runtime
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates libssl3 && rm -rf /var/lib/apt/lists/*
-COPY --from=builder /src/target/release/chainloom /usr/local/bin/chainloom
+COPY --from=builder /chainloom /usr/local/bin/chainloom
 USER 65532:65532
 ENTRYPOINT ["chainloom"]
 CMD ["run","--mode","api","--bind","0.0.0.0:8080"]

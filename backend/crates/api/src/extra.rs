@@ -149,7 +149,6 @@ pub async fn lookup(p: &PgPool, route: &[&str], params: &Params) -> Result<Optio
                 .unwrap_or(0);
             json!({"hash":hash,"operations_count":n})
         }
-        ["transactions", _, "beacon", "deposits"] | ["transactions", _, "fhe-operations"] => list(),
         ["transactions", "execution-node", hash] => {
             return Ok(Some(
                 sqlx::query_scalar::<_, V>("SELECT item FROM explorer_txs WHERE tx_hash=$1")
@@ -238,11 +237,21 @@ pub async fn write(
     State(q): State<Option<Queries>>,
     Path(path): Path<String>,
     method: axum::http::Method,
+    headers: axum::http::HeaderMap,
+    Query(params): Query<Params>,
     body: axum::body::Bytes,
 ) -> Result<Response, StatusCode> {
     let pool = q.ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
     let p = pool.0.pool();
     let parts = path.trim_end_matches('/').split('/').collect::<Vec<_>>();
+    let parsed = if body.is_empty() {
+        json!({})
+    } else {
+        serde_json::from_slice(&body).unwrap_or(json!({}))
+    };
+    if let Some(data) = crate::gaps::write(p, method.as_str(), &parts, &headers, &params, &parsed).await? {
+        return Ok(Json(data).into_response());
+    }
     match (method.as_str(), parts.as_slice()) {
         ("POST", ["key"]) => Ok(Json(json!({"message":"OK"})).into_response()),
         ("POST", ["tokens", "batch"]) => {

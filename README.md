@@ -2,11 +2,11 @@
 
 用 Rust、Axum、Alloy 和 SQLx 实现的单链 EVM 区块浏览器。索引器优先追到链头，同时从新到旧补齐历史。前端沿用仓库内的 Blockscout Next.js 工程。
 
-**当前可用**　首页、区块、交易、地址、代币、搜索、高级筛选和热门合约所需的 REST v2 查询，按链上位置翻页的转账与日志，Phoenix 实时推送，Stats 前端图表，本地账户登录，以及经 API 转发的 Solidity 源码验证。接口为部分兼容，部署前请查阅[接口范围和已知限制](docs/15-前端联调与接口兼容.md)。升级已有数据库时执行迁移到 0025，并重新运行 deploy/grants.sql。API 在 `/metrics` 提供内网 Prometheus 指标。
+**当前可用**　首页、区块、交易、地址、代币、搜索、高级筛选和热门合约所需的 REST v2 查询，按链上位置翻页的转账与日志，Phoenix 实时推送，Stats 前端图表，本地账户登录，以及经 API 转发的 Solidity 源码验证。接口为部分兼容，部署前请查阅[接口范围和已知限制](docs/15-前端联调与接口兼容.md)。升级已有数据库时执行迁移到 0026，并重新运行 deploy/grants.sql。API 在 `/metrics` 提供内网 Prometheus 指标，包括进程、容器和机器资源。
 
 [State Changes 配置与回归](docs/19-State%20Changes%20重构与回归.md) · [数据库性能与复测](docs/16-大数据量数据库与接口性能方案.md) · [Swagger 核对与补全范围](docs/17-官方接口核对与补全范围.md)
 
-[快速部署](#local-start) · [运行配置](docs/11-目录与服务部署.md) · [索引与重组](docs/08-双路同步与链重组.md) · [资产与调用解码](docs/14-代币索引与调用解码.md) · [文档导航](docs/文档导航.md)
+[快速部署](#local-start) · [运行配置](docs/20-运行配置.md) · [部署说明](docs/11-目录与服务部署.md) · [索引与重组](docs/08-双路同步与链重组.md) · [资产与调用解码](docs/14-代币索引与调用解码.md) · [文档导航](docs/文档导航.md)
 
 <a id="local-start"></a>
 
@@ -18,11 +18,12 @@
 ./deploy/init-env.sh
 ```
 
-在 .env 中设置以下四项。
+在 .env 中设置以下项。其余开关见[运行配置](docs/20-运行配置.md)。
 
 | 配置 | 填写方式 |
 | --- | --- |
 | RPC_URL | 容器可访问的地址，Docker Desktop 连接宿主机可用 http://host.docker.internal:8545 |
+| NETWORK_RPC_URL | 浏览器 JSON-RPC，默认 http://localhost:8080/api/eth-rpc |
 | CHAIN_ID | 十进制链 ID，例如 Anvil 默认为 31337 |
 | GENESIS_HASH | 高度 0 区块的完整 0x 哈希 |
 | START_HEIGHT | 回填起点。0 会扫描全部历史，试用公链建议从近期高度开始 |

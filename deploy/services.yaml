@@ -44,10 +44,11 @@ services:
     <<: *service
     command: [run, --mode, api, --bind, "0.0.0.0:8080"]
     environment:
-      READ_RPC_URL: ${READ_RPC_URL:-}
+      READ_RPC_URL: ${READ_RPC_URL:-${RPC_URL}}
+      ADMIN_API_KEY: ${ADMIN_API_KEY:-}
+      ACCOUNT_DEV_OTP: ${ACCOUNT_DEV_OTP:-false}
       VERIFIER_URL: http://verifier:8080
       VERIFIER_TOKEN: ${VERIFIER_TOKEN:-}
-      SOLC_VERSION: ${SOLC_VERSION:-v0.8.30+commit.73712a01}
       READ_DATABASE_URL: postgres://chainloom_api:${API_PASSWORD}@postgres/chainloom
     ports: ["127.0.0.1:8080:8080"]
   indexer:
@@ -63,6 +64,7 @@ services:
       INDEX_PENDING: ${INDEX_PENDING:-false}
       INDEX_NFT_URI: ${INDEX_NFT_URI:-false}
       INDEX_UNCLES: ${INDEX_UNCLES:-false}
+      FALLBACK_RPC_URL: ${FALLBACK_RPC_URL:-}
       DATABASE_URL: postgres://chainloom_indexer:${INDEXER_PASSWORD}@postgres/chainloom
   worker:
     <<: *service
