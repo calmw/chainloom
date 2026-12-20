@@ -238,9 +238,7 @@ pub async fn issue_key(
         || parsed["in_header"] == true
     {
         if let Ok(value) = HeaderValue::from_str(&token) {
-            response
-                .headers_mut()
-                .insert("x-api-v2-temp-token", value);
+            response.headers_mut().insert("x-api-v2-temp-token", value);
         }
         if let Ok(value) = HeaderValue::from_str(&ttl.to_string()) {
             response
@@ -255,11 +253,7 @@ pub async fn issue_key(
     Ok(response)
 }
 
-pub async fn lookup(
-    p: &PgPool,
-    route: &[&str],
-    params: &Params,
-) -> Result<Option<V>, StatusCode> {
+pub async fn lookup(p: &PgPool, route: &[&str], params: &Params) -> Result<Option<V>, StatusCode> {
     Ok(Some(match route {
         ["openapi"] => openapi(),
         ["utils", "decode-calldata"] => decode_calldata(p, params, None).await?,
@@ -267,11 +261,7 @@ pub async fn lookup(
     }))
 }
 
-pub async fn decode_post(
-    p: &PgPool,
-    params: &Params,
-    body: &V,
-) -> Result<V, StatusCode> {
+pub async fn decode_post(p: &PgPool, params: &Params, body: &V) -> Result<V, StatusCode> {
     decode_calldata(p, params, Some(body)).await
 }
 
@@ -286,14 +276,12 @@ async fn decode_calldata(p: &PgPool, params: &Params, body: Option<&V>) -> Resul
         .or_else(|| params.get("address_hash").map(String::as_str));
     let abi = if let Some(address) = address {
         let addr = v2::bytes(address, 20)?;
-        sqlx::query_scalar::<_, Option<V>>(
-            "SELECT abi FROM current_verifications WHERE address=$1",
-        )
-        .bind(addr)
-        .fetch_optional(p)
-        .await
-        .map_err(v2::db)?
-        .flatten()
+        sqlx::query_scalar::<_, Option<V>>("SELECT abi FROM current_verifications WHERE address=$1")
+            .bind(addr)
+            .fetch_optional(p)
+            .await
+            .map_err(v2::db)?
+            .flatten()
     } else {
         None
     };
@@ -334,13 +322,12 @@ pub async fn tags(
         }));
     }
     let tx = v2::bytes(hash, 32)?;
-    let parties: Option<(Vec<u8>, Option<Vec<u8>>)> = sqlx::query_as(
-        "SELECT from_address, to_address FROM explorer_txs WHERE tx_hash=$1",
-    )
-    .bind(tx)
-    .fetch_optional(p)
-    .await
-    .map_err(v2::db)?;
+    let parties: Option<(Vec<u8>, Option<Vec<u8>>)> =
+        sqlx::query_as("SELECT from_address, to_address FROM explorer_txs WHERE tx_hash=$1")
+            .bind(tx)
+            .fetch_optional(p)
+            .await
+            .map_err(v2::db)?;
     let mut common = Vec::new();
     if let Some((from, to)) = parties {
         for addr in [Some(from), to].into_iter().flatten() {
@@ -409,11 +396,12 @@ async fn personal_tags(
         .map(|item| json!({"label": item["name"], "display_name": item["name"]}))
         .collect::<Vec<_>>();
     let tx_tag = matched.first().map(|item| json!({"label": item["name"]}));
-    let watch: Option<V> = sqlx::query_scalar("SELECT cl_account($1,'watchlist','GET',NULL,'{}'::jsonb)")
-        .bind(Sha256::digest(token.as_bytes()).to_vec())
-        .fetch_one(p)
-        .await
-        .map_err(v2::db)?;
+    let watch: Option<V> =
+        sqlx::query_scalar("SELECT cl_account($1,'watchlist','GET',NULL,'{}'::jsonb)")
+            .bind(Sha256::digest(token.as_bytes()).to_vec())
+            .fetch_one(p)
+            .await
+            .map_err(v2::db)?;
     let names = watch
         .as_ref()
         .and_then(|v| v["items"].as_array())
@@ -475,7 +463,9 @@ pub async fn raw_trace(p: &PgPool, hash: &str) -> Result<V, StatusCode> {
 }
 
 async fn live_trace(hash: &str, height: i64, block: &[u8], index: i32) -> Option<V> {
-    let url = std::env::var("READ_RPC_URL").ok().filter(|v| !v.is_empty())?;
+    let url = std::env::var("READ_RPC_URL")
+        .ok()
+        .filter(|v| !v.is_empty())?;
     let client = reqwest::Client::builder()
         .timeout(Duration::from_secs(8))
         .build()
@@ -641,5 +631,7 @@ pub async fn transaction_tags(
     headers: HeaderMap,
 ) -> Result<Json<V>, StatusCode> {
     let pool = q.ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
-    Ok(Json(tags(pool.0.pool(), &headers, "transaction", &hash).await?))
+    Ok(Json(
+        tags(pool.0.pool(), &headers, "transaction", &hash).await?,
+    ))
 }

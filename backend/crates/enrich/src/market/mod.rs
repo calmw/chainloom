@@ -234,7 +234,11 @@ async fn write_coin(pool: &PgPool, quote: &CoinQuote, source: &str, secondary: b
     Ok(())
 }
 
-async fn write_history(pool: &PgPool, rows: impl IntoIterator<Item = HistoryDay>, secondary: bool) -> Result<()> {
+async fn write_history(
+    pool: &PgPool,
+    rows: impl IntoIterator<Item = HistoryDay>,
+    secondary: bool,
+) -> Result<()> {
     for row in rows {
         if row.price.is_none() && row.tvl.is_none() && row.market_cap.is_none() {
             continue;

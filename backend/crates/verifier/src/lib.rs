@@ -301,7 +301,10 @@ async fn verify_vyper(
     let text = String::from_utf8(output.stdout).map_err(|_| INVALID)?;
     let bytes = hex::decode(text.trim().trim_start_matches("0x")).map_err(|_| INVALID)?;
     if bytes.is_empty() || bytes != runtime {
-        return Err((StatusCode::UNPROCESSABLE_ENTITY, "runtime bytecode mismatch"));
+        return Err((
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "runtime bytecode mismatch",
+        ));
     }
     let hash = keccak256(&bytes);
     let sources: Value = req
@@ -346,7 +349,10 @@ async fn record_match(
             .map_err(|_| DB)?;
     let runtime = runtime.ok_or((StatusCode::NOT_FOUND, "no canonical code snapshot"))?;
     if bytes.is_empty() || bytes != runtime {
-        return Err((StatusCode::UNPROCESSABLE_ENTITY, "runtime bytecode mismatch"));
+        return Err((
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "runtime bytecode mismatch",
+        ));
     }
     let hash = keccak256(&bytes);
     let sources: Value = req

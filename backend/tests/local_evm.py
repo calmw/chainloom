@@ -86,7 +86,8 @@ try:
     settings = {"outputSelection": {"*": {"*": ["evm.bytecode.object", "evm.methodIdentifiers"]}}}
     inp = dict(language="Solidity", sources=files, settings=settings)
     out = sp.check_output([os.environ["SOLC_PATH"], "--standard-json"], input=json.dumps(inp).encode())
-    evm = json.loads(out)["contracts"]["Sample.sol"]["Sample"]["evm"]
+    artifact = json.loads(out)["contracts"]["Sample.sol"]["Sample"]
+    evm = artifact["evm"]
     address = send(data="0x" + evm["bytecode"]["object"])["contractAddress"]
     selector = evm["methodIdentifiers"]["move(address,uint256)"]
     data = "0x" + selector + recipient[2:].zfill(64) + ("%064x" % 7)
@@ -95,8 +96,10 @@ try:
                CHAIN_ID=str(int(rpc("eth_chainId"), 16)), START_HEIGHT="0", VERIFIER_TOKEN=token,
                INDEX_NATIVE_BALANCES="true", INDEX_TOKEN_BALANCES="true", INDEX_TRACES="true", INDEX_ERC20_METADATA="true")
     urls = {}
+    verifier_host = f"127.0.0.1:{port()}"
+    env["VERIFIER_URL"] = f"http://{verifier_host}"
     for mode in ["api", "indexer", "worker", "verifier"]:
-        bind = f"127.0.0.1:{port()}"
+        bind = verifier_host if mode == "verifier" else f"127.0.0.1:{port()}"
         urls[mode] = "http://" + bind + "/api/v1/"
         config = env.copy()
         config["DATABASE_URL"] = env.get(mode.upper()+"_DATABASE_URL", env["DATABASE_URL"])
@@ -109,10 +112,38 @@ try:
     assert sql("SELECT symbol FROM tokens") == "LOC"
     check = dict(address=address, file="Sample.sol", contract="Sample", sources={"Sample.sol": source})
     assert call(urls["verifier"]+"verify", check)["match"] == "exact_runtime"
+    runtime = rpc("eth_getCode", address)
+    record = dict(
+        address=address,
+        language="solidity",
+        compiler="solc-exact",
+        sources={"Sample.sol": source},
+        abi=artifact["abi"],
+        settings={"file": "Sample.sol", "contract": "Sample"},
+        deployed_bytecode=runtime,
+        provider="record-match-smoke",
+    )
+    assert call(urls["verifier"] + "record-match", record)["match"] == "exact_runtime"
+    v2_api = urls["api"].replace("/api/v1/", "/api/v2/")
+    solc_tag = sp.check_output([os.environ["SOLC_PATH"], "--version"], text=True).splitlines()[-1].strip()
+    started = call(
+        v2_api + f"smart-contracts/{address}/verification/via/flattened-code",
+        dict(
+            source_code=source,
+            contract_name="Sample",
+            compiler_version=solc_tag,
+            is_optimization_enabled=False,
+        ),
+    )
+    assert started.get("message") == "Smart-contract verification started"
+    with urlopen(v2_api + "smart-contracts/verification/config", timeout=20) as res:
+        verify_cfg = json.load(res)
+    assert "sourcify" in verify_cfg["verification_options"]
+    assert "proxy" in verify_cfg["verification_options"]
     read = call(urls["api"]+"contracts/"+address+"/read",dict(data="0x70a08231"+recipient[2:].zfill(64)))
     assert read["result"]==["7"]
     row = call(urls["api"]+"transactions/"+tx+"/activity")
-    v2=call(urls["api"].replace("/v1/","/v2/")+"transactions/"+tx)
+    v2 = call(v2_api + "transactions/" + tx)
     assert v2["decoded_input"]["source"]=="verified" and v2["method"]=="move"
     assert row["decoded"]["source"] == "verified"
     assert row["decoded"]["candidates"][0]["signature"] == "move(address,uint256)"

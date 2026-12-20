@@ -56,7 +56,22 @@ def check(address, tx, sql):
     assert get("config/indexer")["indexer_enabled"]
     assert get("config/csv-export")["limit"]==10000
     assert get("config/backend")["chain_type"]=="default"
-    assert "flattened-code" in get("smart-contracts/verification/config")["verification_options"]
+    expected_verify = [
+        "flattened-code",
+        "standard-input",
+        "multi-part",
+        "sourcify",
+        "vyper-code",
+        "vyper-multi-part",
+        "vyper-standard-input",
+        "stylus-github-repository",
+        "proxy",
+    ]
+    cfg = get("smart-contracts/verification/config")
+    assert set(expected_verify) <= set(cfg["verification_options"])
+    assert cfg.get("is_rust_verifier_microservice_enabled") is True
+    langs = get("config/smart-contracts/languages")
+    assert set(langs["languages"]) >= {"solidity", "vyper", "stylus_rust"}
     assert get("stats/charts/secondary-coin-market")["chart_data"]==[]
     assert get("tokens/bridged")["items"]==[] and get("tokens/bridged")["supported"] is False
     assert get("beacon/deposits")["items"]==[] and get("beacon/deposits/count")["count"]==0

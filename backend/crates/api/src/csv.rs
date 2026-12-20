@@ -411,7 +411,11 @@ fn filter_row(row: &V) -> Vec<String> {
         text(&row["total"]["value"]),
         text(&row["total"]["token_id"]),
         text(&row["block_number"]),
-        text(if row["fee"].is_object() { &row["fee"]["value"] } else { &row["fee"] }),
+        text(if row["fee"].is_object() {
+            &row["fee"]["value"]
+        } else {
+            &row["fee"]
+        }),
         String::new(),
         String::new(),
         String::new(),

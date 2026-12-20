@@ -253,7 +253,9 @@ pub async fn write(
     } else {
         serde_json::from_slice(&body).unwrap_or(json!({}))
     };
-    if let Some(data) = crate::gaps::write(p, method.as_str(), &parts, &headers, &params, &parsed).await? {
+    if let Some(data) =
+        crate::gaps::write(p, method.as_str(), &parts, &headers, &params, &parsed).await?
+    {
         return Ok(Json(data).into_response());
     }
     match (method.as_str(), parts.as_slice()) {

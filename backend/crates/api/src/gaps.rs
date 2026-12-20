@@ -22,7 +22,16 @@ pub async fn lookup(
 ) -> Result<Option<V>, StatusCode> {
     Ok(Some(match route {
         ["beacon", "deposits"] | ["beacon", "deposits", "count"] => {
-            deposits(p, None, None, None, route.ends_with(&["count"]), params, limit).await?
+            deposits(
+                p,
+                None,
+                None,
+                None,
+                route.ends_with(&["count"]),
+                params,
+                limit,
+            )
+            .await?
         }
         ["blocks", _, "beacon", "deposits"] => {
             let (height, hash) = block_key(route[1])?;
@@ -43,19 +52,21 @@ pub async fn lookup(
         ["transactions", hash, "beacon", "deposits"] => {
             deposits_for_tx(p, &v2::bytes(hash, 32)?, params, limit).await?
         }
-        ["transactions", hash, "fhe-operations"] => fhe_operations(p, &v2::bytes(hash, 32)?).await?,
+        ["transactions", hash, "fhe-operations"] => {
+            fhe_operations(p, &v2::bytes(hash, 32)?).await?
+        }
         ["tokens", addr, "ui-multiplier-changes"] => {
             multipliers(p, &v2::bytes(addr, 20)?, params, limit).await?
         }
         ["blobs", hash] => blob(p, hash).await?,
-        ["smart-contracts", addr, "audit-reports"] => audit_reports(p, &v2::bytes(addr, 20)?).await?,
+        ["smart-contracts", addr, "audit-reports"] => {
+            audit_reports(p, &v2::bytes(addr, 20)?).await?
+        }
         _ => return Ok(None),
     }))
 }
 
-pub async fn gas_price_oracle(
-    State(q): State<Option<Queries>>,
-) -> Result<Json<V>, StatusCode> {
+pub async fn gas_price_oracle(State(q): State<Option<Queries>>) -> Result<Json<V>, StatusCode> {
     let pool = q.ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
     Ok(Json(gas_prices(pool.0.pool()).await?))
 }
@@ -200,7 +211,10 @@ async fn page_deposits(
 ) -> Result<V, StatusCode> {
     let cursor = params
         .get("index")
-        .map(|v| v.parse::<i64>().map_err(|_| StatusCode::UNPROCESSABLE_ENTITY))
+        .map(|v| {
+            v.parse::<i64>()
+                .map_err(|_| StatusCode::UNPROCESSABLE_ENTITY)
+        })
         .transpose()?;
     let rows: Vec<DepositRow> = sqlx::query_as(
         "SELECT height, log_index, data, from_address, tx_hash, block_hash, timestamp::text FROM beacon_deposit_logs WHERE ($1::bigint IS NULL OR height=$1) AND ($2::bytea IS NULL OR block_hash=$2) AND ($3::bytea IS NULL OR from_address=$3) AND ($4::bytea IS NULL OR tx_hash=$4) ORDER BY height DESC, log_index DESC LIMIT 5000",
@@ -212,7 +226,10 @@ async fn page_deposits(
     .fetch_all(p)
     .await
     .map_err(v2::db)?;
-    let mut items = rows.into_iter().filter_map(decode_deposit).collect::<Vec<_>>();
+    let mut items = rows
+        .into_iter()
+        .filter_map(decode_deposit)
+        .collect::<Vec<_>>();
     fill_deposit_status(p, &mut items).await?;
     items.sort_by_key(|item| std::cmp::Reverse(item["index"].as_i64().unwrap_or(0)));
     if let Some(index) = cursor {
@@ -232,10 +249,7 @@ fn block_key(key: &str) -> Result<(Option<i64>, Option<Vec<u8>>), StatusCode> {
         Ok((None, Some(v2::bytes(key, 32)?)))
     } else {
         Ok((
-            Some(
-                key.parse()
-                    .map_err(|_| StatusCode::UNPROCESSABLE_ENTITY)?,
-            ),
+            Some(key.parse().map_err(|_| StatusCode::UNPROCESSABLE_ENTITY)?),
             None,
         ))
     }
@@ -375,8 +389,13 @@ fn blob_json(
     })
 }
 
-async fn fetch_blob(block: &[u8], hash: &str) -> Option<(Option<String>, Option<String>, Option<String>)> {
-    let url = std::env::var("READ_RPC_URL").ok().filter(|v| !v.is_empty())?;
+async fn fetch_blob(
+    block: &[u8],
+    hash: &str,
+) -> Option<(Option<String>, Option<String>, Option<String>)> {
+    let url = std::env::var("READ_RPC_URL")
+        .ok()
+        .filter(|v| !v.is_empty())?;
     let client = reqwest::Client::builder()
         .timeout(Duration::from_secs(6))
         .build()
@@ -430,14 +449,25 @@ fn versioned_hash(commitment: &str) -> Option<String> {
     Some(format!("0x{}", hex::encode(hash)))
 }
 
-async fn multipliers(p: &PgPool, token: &[u8], params: &Params, limit: i64) -> Result<V, StatusCode> {
+async fn multipliers(
+    p: &PgPool,
+    token: &[u8],
+    params: &Params,
+    limit: i64,
+) -> Result<V, StatusCode> {
     let cursor_block = params
         .get("block_number")
-        .map(|v| v.parse::<i64>().map_err(|_| StatusCode::UNPROCESSABLE_ENTITY))
+        .map(|v| {
+            v.parse::<i64>()
+                .map_err(|_| StatusCode::UNPROCESSABLE_ENTITY)
+        })
         .transpose()?;
     let cursor_log = params
         .get("log_index")
-        .map(|v| v.parse::<i32>().map_err(|_| StatusCode::UNPROCESSABLE_ENTITY))
+        .map(|v| {
+            v.parse::<i32>()
+                .map_err(|_| StatusCode::UNPROCESSABLE_ENTITY)
+        })
         .transpose()?;
     type MultiplierRow = (i64, i32, Vec<u8>, Vec<u8>, Vec<u8>, String);
     let rows: Vec<MultiplierRow> = sqlx::query_as(
@@ -541,11 +571,12 @@ fn u256_decimal(word: &[u8]) -> String {
 }
 
 async fn fhe_operations(p: &PgPool, tx: &[u8]) -> Result<V, StatusCode> {
-    let exists: bool = sqlx::query_scalar("SELECT exists(SELECT FROM explorer_txs WHERE tx_hash=$1)")
-        .bind(tx)
-        .fetch_one(p)
-        .await
-        .map_err(v2::db)?;
+    let exists: bool =
+        sqlx::query_scalar("SELECT exists(SELECT FROM explorer_txs WHERE tx_hash=$1)")
+            .bind(tx)
+            .fetch_one(p)
+            .await
+            .map_err(v2::db)?;
     if !exists {
         return Err(StatusCode::NOT_FOUND);
     }
@@ -579,7 +610,10 @@ async fn fhe_operations(p: &PgPool, tx: &[u8]) -> Result<V, StatusCode> {
         op["hcu_depth"] = json!(depth);
         items.push(op);
     }
-    let total: i64 = items.iter().filter_map(|item| item["hcu_cost"].as_i64()).sum();
+    let total: i64 = items
+        .iter()
+        .filter_map(|item| item["hcu_cost"].as_i64())
+        .sum();
     let max_depth = items
         .iter()
         .filter_map(|item| item["hcu_depth"].as_i64())
@@ -610,7 +644,12 @@ pub fn decode_fhe(
         }
         "TrivialEncrypt" => {
             let result = word(data, 2)?;
-            (json!({"plaintext": u256_decimal(word(data, 0)?.as_slice())}), result, false, result)
+            (
+                json!({"plaintext": u256_decimal(word(data, 0)?.as_slice())}),
+                result,
+                false,
+                result,
+            )
         }
         "Cast" => {
             let ct = word(data, 0)?;
@@ -639,7 +678,10 @@ pub fn decode_fhe(
             let rhs = word(data, 1)?;
             let scalar = data.get(64).copied() == Some(1);
             let result = word(data, 3)?;
-            let source = if matches!(name, "FheEq" | "FheNe" | "FheGe" | "FheGt" | "FheLe" | "FheLt") {
+            let source = if matches!(
+                name,
+                "FheEq" | "FheNe" | "FheGe" | "FheGt" | "FheLe" | "FheLt"
+            ) {
                 lhs
             } else {
                 result
@@ -693,8 +735,12 @@ fn fhe_type(handle: &[u8; 32]) -> &'static str {
 fn fhe_kind(name: &str) -> &'static str {
     match name {
         "FheAdd" | "FheSub" | "FheMul" | "FheDiv" | "FheRem" => "arithmetic",
-        "FheBitAnd" | "FheBitOr" | "FheBitXor" | "FheShl" | "FheShr" | "FheRotl" | "FheRotr" => "bitwise",
-        "FheEq" | "FheNe" | "FheGe" | "FheGt" | "FheLe" | "FheLt" | "FheMin" | "FheMax" => "comparison",
+        "FheBitAnd" | "FheBitOr" | "FheBitXor" | "FheShl" | "FheShr" | "FheRotl" | "FheRotr" => {
+            "bitwise"
+        }
+        "FheEq" | "FheNe" | "FheGe" | "FheGt" | "FheLe" | "FheLt" | "FheMin" | "FheMax" => {
+            "comparison"
+        }
         "FheNeg" | "FheNot" => "unary",
         "FheIfThenElse" => "control",
         "TrivialEncrypt" | "Cast" => "encryption",
@@ -747,13 +793,12 @@ async fn audit_reports(p: &PgPool, address: &[u8]) -> Result<V, StatusCode> {
 }
 
 async fn search_contract(p: &PgPool, address: &[u8]) -> Result<V, StatusCode> {
-    let verified: bool = sqlx::query_scalar(
-        "SELECT exists(SELECT FROM current_verifications WHERE address=$1)",
-    )
-    .bind(address)
-    .fetch_one(p)
-    .await
-    .map_err(v2::db)?;
+    let verified: bool =
+        sqlx::query_scalar("SELECT exists(SELECT FROM current_verifications WHERE address=$1)")
+            .bind(address)
+            .fetch_one(p)
+            .await
+            .map_err(v2::db)?;
     if verified {
         return Ok(json!({"message":"Success"}));
     }
@@ -773,13 +818,16 @@ async fn import_token(p: &PgPool, body: &V) -> Result<(), StatusCode> {
         .or(body["tokenAddress"].as_str())
         .ok_or(StatusCode::UNPROCESSABLE_ENTITY)?;
     let name = body["token_name"].as_str().or(body["tokenName"].as_str());
-    let symbol = body["token_symbol"].as_str().or(body["tokenSymbol"].as_str());
+    let symbol = body["token_symbol"]
+        .as_str()
+        .or(body["tokenSymbol"].as_str());
     let icon = body["icon_url"].as_str().or(body["iconUrl"].as_str());
-    let exists: bool = sqlx::query_scalar("SELECT exists(SELECT FROM explorer_tokens WHERE contract=$1)")
-        .bind(v2::bytes(hash, 20)?)
-        .fetch_one(p)
-        .await
-        .map_err(v2::db)?;
+    let exists: bool =
+        sqlx::query_scalar("SELECT exists(SELECT FROM explorer_tokens WHERE contract=$1)")
+            .bind(v2::bytes(hash, 20)?)
+            .fetch_one(p)
+            .await
+            .map_err(v2::db)?;
     if !exists {
         return Err(StatusCode::NOT_FOUND);
     }
@@ -834,7 +882,9 @@ async fn change_badges(p: &PgPool, body: &V, add: bool) -> Result<V, StatusCode>
     let mut changed = Vec::new();
     for hash in hashes {
         let Some(hash) = hash.as_str() else { continue };
-        let Ok(addr) = v2::bytes(hash, 20) else { continue };
+        let Ok(addr) = v2::bytes(hash, 20) else {
+            continue;
+        };
         let result = if add {
             sqlx::query("INSERT INTO scam_badges(address) VALUES($1) ON CONFLICT DO NOTHING")
                 .bind(&addr)
@@ -867,7 +917,9 @@ pub async fn import_search(
         return Err(StatusCode::UNAUTHORIZED);
     }
     let pool = q.ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
-    Ok(Json(search_contract(pool.0.pool(), &v2::bytes(&address, 20)?).await?))
+    Ok(Json(
+        search_contract(pool.0.pool(), &v2::bytes(&address, 20)?).await?,
+    ))
 }
 
 pub async fn badges_get(

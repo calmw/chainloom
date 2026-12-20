@@ -105,8 +105,5 @@ async fn forward(url: &str, req: &Value, allow_write: bool) -> Result<Value, Sta
     if !response.status().is_success() {
         return Err(StatusCode::BAD_GATEWAY);
     }
-    response
-        .json()
-        .await
-        .map_err(|_| StatusCode::BAD_GATEWAY)
+    response.json().await.map_err(|_| StatusCode::BAD_GATEWAY)
 }

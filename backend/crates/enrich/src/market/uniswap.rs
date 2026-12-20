@@ -131,7 +131,12 @@ fn average_tick(older: i64, newer: i64, window: u32) -> Result<i32> {
     i32::try_from(tick).map_err(|_| anyhow::anyhow!("bad Uniswap tick"))
 }
 
-fn tick_price(tick: i32, wrapped_is_token0: bool, native_decimals: u8, quote_decimals: u8) -> Result<f64> {
+fn tick_price(
+    tick: i32,
+    wrapped_is_token0: bool,
+    native_decimals: u8,
+    quote_decimals: u8,
+) -> Result<f64> {
     let mut price = 1.0001f64.powi(tick);
     if wrapped_is_token0 {
         price *= 10f64.powi(i32::from(native_decimals) - i32::from(quote_decimals));
@@ -145,7 +150,10 @@ fn tick_price(tick: i32, wrapped_is_token0: bool, native_decimals: u8, quote_dec
 
 fn normalize(value: &str) -> Result<String> {
     let hex = value.trim().trim_start_matches("0x").to_ascii_lowercase();
-    ensure!(hex.len() == 40 && hex.bytes().all(|b| b.is_ascii_hexdigit()), "bad address");
+    ensure!(
+        hex.len() == 40 && hex.bytes().all(|b| b.is_ascii_hexdigit()),
+        "bad address"
+    );
     Ok(format!("0x{hex}"))
 }
 
@@ -158,7 +166,9 @@ fn word_usize(bytes: &[u8], offset: usize) -> Result<usize> {
     let word = bytes
         .get(offset..offset + 32)
         .ok_or_else(|| anyhow::anyhow!("bad abi word"))?;
-    Ok(usize::try_from(u64::from_be_bytes(word[24..32].try_into()?))?)
+    Ok(usize::try_from(u64::from_be_bytes(
+        word[24..32].try_into()?,
+    ))?)
 }
 
 fn word_i56(bytes: &[u8], offset: usize) -> Result<i64> {

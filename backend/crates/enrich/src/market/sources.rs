@@ -41,13 +41,25 @@ pub struct TokenQuote {
 
 pub fn supports(source: &str, purpose: &str) -> bool {
     match (source, purpose) {
-        ("coin_gecko", "native" | "secondary" | "tokens" | "native_history" | "secondary_history" | "market_cap") => true,
-        ("coin_market_cap", "native" | "secondary" | "native_history" | "secondary_history" | "market_cap") => true,
+        (
+            "coin_gecko",
+            "native" | "secondary" | "tokens" | "native_history" | "secondary_history"
+            | "market_cap",
+        ) => true,
+        (
+            "coin_market_cap",
+            "native" | "secondary" | "native_history" | "secondary_history" | "market_cap",
+        ) => true,
         ("crypto_compare", "native_history" | "secondary_history") => true,
-        ("crypto_rank", "native" | "secondary" | "tokens" | "native_history" | "secondary_history") => true,
+        (
+            "crypto_rank",
+            "native" | "secondary" | "tokens" | "native_history" | "secondary_history",
+        ) => true,
         ("defillama", "tvl") => true,
         ("dia", "native" | "secondary" | "tokens" | "native_history" | "secondary_history") => true,
-        ("mobula", "native" | "secondary" | "tokens" | "native_history" | "secondary_history") => true,
+        ("mobula", "native" | "secondary" | "tokens" | "native_history" | "secondary_history") => {
+            true
+        }
         ("ave", "native" | "secondary" | "tokens") => true,
         ("uniswap_twap", "native" | "secondary") => true,
         ("custom", "native" | "secondary" | "tvl") => true,
@@ -97,7 +109,11 @@ pub async fn fetch_history(
     }
 }
 
-pub async fn fetch_market_cap_history(client: &Client, source: &str, days: i64) -> Result<Vec<HistoryDay>> {
+pub async fn fetch_market_cap_history(
+    client: &Client,
+    source: &str,
+    days: i64,
+) -> Result<Vec<HistoryDay>> {
     match source {
         "coin_gecko" => gecko_history(client, false, days, true).await,
         "coin_market_cap" => cmc_history(client, false, days, true).await,
@@ -105,7 +121,11 @@ pub async fn fetch_market_cap_history(client: &Client, source: &str, days: i64) 
     }
 }
 
-pub async fn fetch_tvl_history(client: &Client, source: &str, days: i64) -> Result<Vec<HistoryDay>> {
+pub async fn fetch_tvl_history(
+    client: &Client,
+    source: &str,
+    days: i64,
+) -> Result<Vec<HistoryDay>> {
     match source {
         "defillama" => llama_tvl(client, days).await,
         "custom" => custom_tvl(client).await,
@@ -125,11 +145,17 @@ pub async fn fetch_tokens(client: &Client, pool: &PgPool, source: &str) -> Resul
 }
 
 async fn custom_coin(client: &Client, secondary: bool) -> Result<CoinQuote> {
-    let key = if secondary { "SECONDARY_MARKET_URL" } else { "MARKET_URL" };
+    let key = if secondary {
+        "SECONDARY_MARKET_URL"
+    } else {
+        "MARKET_URL"
+    };
     let url = env(key).ok_or_else(|| anyhow!("{key} not specified"))?;
     let q = http::get(client, http::parse_url(&url)?, &[], 16_384).await?;
     if !secondary {
-        let timestamp = q["timestamp"].as_i64().ok_or_else(|| anyhow!("missing timestamp"))?;
+        let timestamp = q["timestamp"]
+            .as_i64()
+            .ok_or_else(|| anyhow!("missing timestamp"))?;
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_secs() as i64)
@@ -144,7 +170,8 @@ async fn custom_coin(client: &Client, secondary: bool) -> Result<CoinQuote> {
         market_cap: nonnegative(&q["market_cap"]),
         tvl: nonnegative(&q["tvl"]),
         total_supply: nonnegative(&q["total_supply"]),
-        circulating_supply: nonnegative(&q["circulating_supply"]).or(nonnegative(&q["available_supply"])),
+        circulating_supply: nonnegative(&q["circulating_supply"])
+            .or(nonnegative(&q["available_supply"])),
         image: image_url(&q["image"]),
         volume: nonnegative(&q["volume_24h"]),
     })
@@ -173,7 +200,10 @@ fn gecko_base() -> String {
             "https://pro-api.coingecko.com/api/v3",
         )
     } else {
-        env_or("MARKET_COINGECKO_BASE_URL", "https://api.coingecko.com/api/v3")
+        env_or(
+            "MARKET_COINGECKO_BASE_URL",
+            "https://api.coingecko.com/api/v3",
+        )
     }
 }
 
@@ -211,14 +241,20 @@ async fn gecko_coin(client: &Client, secondary: bool) -> Result<CoinQuote> {
         price: positive(&market["current_price"]["usd"]),
         market_cap: nonnegative(&market["market_cap"]["usd"]),
         tvl: None,
-        total_supply: nonnegative(&market["total_supply"]).or(nonnegative(&market["circulating_supply"])),
+        total_supply: nonnegative(&market["total_supply"])
+            .or(nonnegative(&market["circulating_supply"])),
         circulating_supply: nonnegative(&market["circulating_supply"]),
         image: image_url(&data["image"]["small"]).or(image_url(&data["image"]["thumb"])),
         volume: nonnegative(&market["total_volume"]["usd"]),
     })
 }
 
-async fn gecko_history(client: &Client, secondary: bool, days: i64, caps: bool) -> Result<Vec<HistoryDay>> {
+async fn gecko_history(
+    client: &Client,
+    secondary: bool,
+    days: i64,
+    caps: bool,
+) -> Result<Vec<HistoryDay>> {
     let id = env(if secondary {
         "MARKET_COINGECKO_SECONDARY_COIN_ID"
     } else {
@@ -274,25 +310,38 @@ fn fold_gecko(points: Vec<Value>, caps: bool) -> Result<Vec<HistoryDay>> {
 }
 
 async fn gecko_tokens(client: &Client) -> Result<Vec<TokenQuote>> {
-    let platform = env("MARKET_COINGECKO_PLATFORM_ID").ok_or_else(|| anyhow!("CoinGecko platform not specified"))?;
+    let platform = env("MARKET_COINGECKO_PLATFORM_ID")
+        .ok_or_else(|| anyhow!("CoinGecko platform not specified"))?;
     let list = http::get(
         client,
-        with_query(join(&gecko_base(), "coins/list")?, &[("include_platform", "true".into())]),
+        with_query(
+            join(&gecko_base(), "coins/list")?,
+            &[("include_platform", "true".into())],
+        ),
         &gecko_headers(),
         8_388_608,
     )
     .await?;
     let mut mapped = Vec::new();
     for coin in list.as_array().cloned().unwrap_or_default() {
-        let Some(id) = text(&coin["id"]) else { continue };
-        let Some(addr) = coin["platforms"][&platform].as_str().and_then(address_bytes) else {
+        let Some(id) = text(&coin["id"]) else {
+            continue;
+        };
+        let Some(addr) = coin["platforms"][&platform]
+            .as_str()
+            .and_then(address_bytes)
+        else {
             continue;
         };
         mapped.push((id, addr));
     }
     let mut out = Vec::new();
     for chunk in mapped.chunks(250) {
-        let ids = chunk.iter().map(|c| c.0.as_str()).collect::<Vec<_>>().join(",");
+        let ids = chunk
+            .iter()
+            .map(|c| c.0.as_str())
+            .collect::<Vec<_>>()
+            .join(",");
         let url = with_query(
             join(&gecko_base(), "coins/markets")?,
             &[
@@ -312,7 +361,9 @@ async fn gecko_tokens(client: &Client) -> Result<Vec<TokenQuote>> {
             .collect();
         for (id, addr) in chunk {
             let Some(row) = by_id.get(id) else { continue };
-            let Some(price) = positive(&row["current_price"]) else { continue };
+            let Some(price) = positive(&row["current_price"]) else {
+                continue;
+            };
             out.push(TokenQuote {
                 contract: addr.clone(),
                 price,
@@ -341,7 +392,10 @@ async fn cmc_coin(client: &Client, secondary: bool) -> Result<CoinQuote> {
     .ok_or_else(|| anyhow!("CoinMarketCap coin id not specified"))?;
     let url = with_query(
         join(
-            &env_or("MARKET_COINMARKETCAP_BASE_URL", "https://pro-api.coinmarketcap.com/v2"),
+            &env_or(
+                "MARKET_COINMARKETCAP_BASE_URL",
+                "https://pro-api.coinmarketcap.com/v2",
+            ),
             "cryptocurrency/quotes/latest",
         )?,
         &[
@@ -361,14 +415,20 @@ async fn cmc_coin(client: &Client, secondary: bool) -> Result<CoinQuote> {
         price: positive(&quote["price"]),
         market_cap: nonnegative(&quote["market_cap"]),
         tvl: nonnegative(&quote["tvl"]),
-        total_supply: nonnegative(&coin["total_supply"]).or(nonnegative(&coin["circulating_supply"])),
+        total_supply: nonnegative(&coin["total_supply"])
+            .or(nonnegative(&coin["circulating_supply"])),
         circulating_supply: nonnegative(&coin["circulating_supply"]),
         image: None,
         volume: nonnegative(&quote["volume_24h"]),
     })
 }
 
-async fn cmc_history(client: &Client, secondary: bool, days: i64, caps: bool) -> Result<Vec<HistoryDay>> {
+async fn cmc_history(
+    client: &Client,
+    secondary: bool,
+    days: i64,
+    caps: bool,
+) -> Result<Vec<HistoryDay>> {
     let id = env(if secondary {
         "MARKET_COINMARKETCAP_SECONDARY_COIN_ID"
     } else {
@@ -377,7 +437,10 @@ async fn cmc_history(client: &Client, secondary: bool, days: i64, caps: bool) ->
     .ok_or_else(|| anyhow!("CoinMarketCap coin id not specified"))?;
     let url = with_query(
         join(
-            &env_or("MARKET_COINMARKETCAP_BASE_URL", "https://pro-api.coinmarketcap.com/v2"),
+            &env_or(
+                "MARKET_COINMARKETCAP_BASE_URL",
+                "https://pro-api.coinmarketcap.com/v2",
+            ),
             "cryptocurrency/quotes/historical",
         )?,
         &[
@@ -385,14 +448,27 @@ async fn cmc_history(client: &Client, secondary: bool, days: i64, caps: bool) ->
             ("count", days.to_string()),
             ("interval", "daily".into()),
             ("convert_id", "2781".into()),
-            ("aux", if caps { "market_cap".into() } else { "price".into() }),
+            (
+                "aux",
+                if caps {
+                    "market_cap".into()
+                } else {
+                    "price".into()
+                },
+            ),
         ],
     );
     let data = http::get(client, url, &cmc_headers(), 4_194_304).await?;
-    let quotes = data["data"]["quotes"].as_array().cloned().unwrap_or_default();
+    let quotes = data["data"]["quotes"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
     let mut out = Vec::new();
     for (i, row) in quotes.iter().enumerate() {
-        let Some(day) = row["timestamp"].as_str().and_then(|s| s.get(0..10).map(ToOwned::to_owned)) else {
+        let Some(day) = row["timestamp"]
+            .as_str()
+            .and_then(|s| s.get(0..10).map(ToOwned::to_owned))
+        else {
             continue;
         };
         let quote = &row["quote"]["2781"];
@@ -435,7 +511,10 @@ async fn compare_history(client: &Client, secondary: bool, days: i64) -> Result<
     }
     let url = with_query(
         join(
-            &env_or("MARKET_CRYPTOCOMPARE_BASE_URL", "https://min-api.cryptocompare.com"),
+            &env_or(
+                "MARKET_CRYPTOCOMPARE_BASE_URL",
+                "https://min-api.cryptocompare.com",
+            ),
             "data/v2/histoday",
         )?,
         &[
@@ -447,8 +526,12 @@ async fn compare_history(client: &Client, secondary: bool, days: i64) -> Result<
     let data = http::get(client, url, &headers, 2_097_152).await?;
     let mut out = Vec::new();
     for item in data["Data"]["Data"].as_array().cloned().unwrap_or_default() {
-        let Some(ts) = item["time"].as_i64() else { continue };
-        let Some(day) = utc_day_from_unix(ts) else { continue };
+        let Some(ts) = item["time"].as_i64() else {
+            continue;
+        };
+        let Some(day) = utc_day_from_unix(ts) else {
+            continue;
+        };
         out.push(HistoryDay {
             day,
             price: positive(&item["close"]),
@@ -481,7 +564,10 @@ async fn rank_coin(client: &Client, secondary: bool) -> Result<CoinQuote> {
         "MARKET_CRYPTORANK_COIN_ID"
     })
     .ok_or_else(|| anyhow!("CryptoRank coin id not specified"))?;
-    let url = with_query(join(&rank_base(), &format!("v3/currencies/{id}"))?, &[("convert", "USD".into())]);
+    let url = with_query(
+        join(&rank_base(), &format!("v3/currencies/{id}"))?,
+        &[("convert", "USD".into())],
+    );
     let data = http::get(client, url, &rank_headers(), 1_048_576).await?;
     let coin = &data["data"];
     Ok(CoinQuote {
@@ -515,8 +601,12 @@ async fn rank_history(client: &Client, secondary: bool, days: i64) -> Result<Vec
     let points = data["data"].as_array().cloned().unwrap_or_default();
     let mut out = Vec::new();
     for (i, point) in points.iter().enumerate() {
-        let Some(ts) = point["time"].as_i64() else { continue };
-        let Some(day) = utc_day_from_ms(ts) else { continue };
+        let Some(ts) = point["time"].as_i64() else {
+            continue;
+        };
+        let Some(day) = utc_day_from_ms(ts) else {
+            continue;
+        };
         let opening = positive(&point["price"]);
         let closing = points
             .get(i + 1)
@@ -534,7 +624,8 @@ async fn rank_history(client: &Client, secondary: bool, days: i64) -> Result<Vec
 }
 
 async fn rank_tokens(client: &Client) -> Result<Vec<TokenQuote>> {
-    let platform = env("MARKET_CRYPTORANK_PLATFORM_ID").ok_or_else(|| anyhow!("CryptoRank platform not specified"))?;
+    let platform = env("MARKET_CRYPTORANK_PLATFORM_ID")
+        .ok_or_else(|| anyhow!("CryptoRank platform not specified"))?;
     let mut skip = 0;
     let mut out = Vec::new();
     loop {
@@ -550,10 +641,18 @@ async fn rank_tokens(client: &Client) -> Result<Vec<TokenQuote>> {
         let rows = data["data"].as_array().cloned().unwrap_or_default();
         let n = rows.len();
         for token in rows {
-            let Some(price) = positive(&token["priceUSD"]) else { continue };
-            let Some(contracts) = token["contracts"].as_array() else { continue };
+            let Some(price) = positive(&token["priceUSD"]) else {
+                continue;
+            };
+            let Some(contracts) = token["contracts"].as_array() else {
+                continue;
+            };
             for contract in contracts {
-                if contract["chainId"].as_i64().map(|v| v.to_string()).as_deref() != Some(platform.as_str())
+                if contract["chainId"]
+                    .as_i64()
+                    .map(|v| v.to_string())
+                    .as_deref()
+                    != Some(platform.as_str())
                     && contract["chainId"].as_str() != Some(platform.as_str())
                 {
                     continue;
@@ -588,7 +687,8 @@ async fn rank_tokens(client: &Client) -> Result<Vec<TokenQuote>> {
 }
 
 async fn dia_coin(client: &Client, secondary: bool) -> Result<CoinQuote> {
-    let blockchain = env("MARKET_DIA_BLOCKCHAIN").ok_or_else(|| anyhow!("DIA blockchain not specified"))?;
+    let blockchain =
+        env("MARKET_DIA_BLOCKCHAIN").ok_or_else(|| anyhow!("DIA blockchain not specified"))?;
     let address = env(if secondary {
         "MARKET_DIA_SECONDARY_COIN_ADDRESS_HASH"
     } else {
@@ -612,7 +712,8 @@ async fn dia_coin(client: &Client, secondary: bool) -> Result<CoinQuote> {
 }
 
 async fn dia_history(client: &Client, secondary: bool, days: i64) -> Result<Vec<HistoryDay>> {
-    let blockchain = env("MARKET_DIA_BLOCKCHAIN").ok_or_else(|| anyhow!("DIA blockchain not specified"))?;
+    let blockchain =
+        env("MARKET_DIA_BLOCKCHAIN").ok_or_else(|| anyhow!("DIA blockchain not specified"))?;
     let address = env(if secondary {
         "MARKET_DIA_SECONDARY_COIN_ADDRESS_HASH"
     } else {
@@ -640,9 +741,20 @@ async fn dia_history(client: &Client, secondary: bool, days: i64) -> Result<Vec<
         .unwrap_or_default();
     let mut by_day = std::collections::BTreeMap::<String, HistoryDay>::new();
     for value in values {
-        let Some(time) = value.get(0).and_then(Value::as_str) else { continue };
-        let Some(day) = time.get(0..10).map(ToOwned::to_owned) else { continue };
-        let price = value.get(value.as_array().map(|a| a.len().saturating_sub(1)).unwrap_or(0)).and_then(positive);
+        let Some(time) = value.get(0).and_then(Value::as_str) else {
+            continue;
+        };
+        let Some(day) = time.get(0..10).map(ToOwned::to_owned) else {
+            continue;
+        };
+        let price = value
+            .get(
+                value
+                    .as_array()
+                    .map(|a| a.len().saturating_sub(1))
+                    .unwrap_or(0),
+            )
+            .and_then(positive);
         let Some(price) = price else { continue };
         by_day
             .entry(day.clone())
@@ -662,12 +774,18 @@ async fn dia_history(client: &Client, secondary: bool, days: i64) -> Result<Vec<
 }
 
 async fn dia_tokens(client: &Client, pool: &PgPool) -> Result<Vec<TokenQuote>> {
-    let blockchain = env("MARKET_DIA_BLOCKCHAIN").ok_or_else(|| anyhow!("DIA blockchain not specified"))?;
-    let coin = env("MARKET_DIA_COIN_ADDRESS_HASH").unwrap_or_default().to_ascii_lowercase();
+    let blockchain =
+        env("MARKET_DIA_BLOCKCHAIN").ok_or_else(|| anyhow!("DIA blockchain not specified"))?;
+    let coin = env("MARKET_DIA_COIN_ADDRESS_HASH")
+        .unwrap_or_default()
+        .to_ascii_lowercase();
     let listed = http::get(
         client,
         with_query(
-            join(&env_or("MARKET_DIA_BASE_URL", "https://api.diadata.org/v1"), "quotedAssets")?,
+            join(
+                &env_or("MARKET_DIA_BASE_URL", "https://api.diadata.org/v1"),
+                "quotedAssets",
+            )?,
             &[("blockchain", blockchain.clone())],
         ),
         &[],
@@ -680,11 +798,15 @@ async fn dia_tokens(client: &Client, pool: &PgPool) -> Result<Vec<TokenQuote>> {
     let known: std::collections::HashSet<_> = known.into_iter().collect();
     let mut out = Vec::new();
     for asset in listed.as_array().cloned().unwrap_or_default() {
-        let Some(address) = asset["Asset"]["Address"].as_str() else { continue };
+        let Some(address) = asset["Asset"]["Address"].as_str() else {
+            continue;
+        };
         if address.eq_ignore_ascii_case(&coin) {
             continue;
         }
-        let Some(bytes) = address_bytes(address) else { continue };
+        let Some(bytes) = address_bytes(address) else {
+            continue;
+        };
         if !known.contains(&bytes) {
             continue;
         }
@@ -695,7 +817,9 @@ async fn dia_tokens(client: &Client, pool: &PgPool) -> Result<Vec<TokenQuote>> {
         let Ok(data) = http::get(client, url, &[], 262_144).await else {
             continue;
         };
-        let Some(price) = positive(&data["Price"]) else { continue };
+        let Some(price) = positive(&data["Price"]) else {
+            continue;
+        };
         out.push(TokenQuote {
             contract: bytes,
             price,
@@ -725,7 +849,10 @@ async fn mobula_coin(client: &Client, secondary: bool) -> Result<CoinQuote> {
     })
     .ok_or_else(|| anyhow!("Mobula coin id not specified"))?;
     let url = with_query(
-        join(&env_or("MARKET_MOBULA_BASE_URL", "https://api.mobula.io/api/1"), "market/data")?,
+        join(
+            &env_or("MARKET_MOBULA_BASE_URL", "https://api.mobula.io/api/1"),
+            "market/data",
+        )?,
         &[("asset", id)],
     );
     let data = http::get(client, url, &mobula_headers(), 1_048_576).await?;
@@ -734,7 +861,8 @@ async fn mobula_coin(client: &Client, secondary: bool) -> Result<CoinQuote> {
         price: positive(&coin["price"]),
         market_cap: nonnegative(&coin["market_cap"]),
         tvl: None,
-        total_supply: nonnegative(&coin["total_supply"]).or(nonnegative(&coin["circulating_supply"])),
+        total_supply: nonnegative(&coin["total_supply"])
+            .or(nonnegative(&coin["circulating_supply"])),
         circulating_supply: nonnegative(&coin["circulating_supply"]),
         image: image_url(&coin["logo"]),
         volume: nonnegative(&coin["off_chain_volume"]),
@@ -764,9 +892,17 @@ async fn mobula_history(client: &Client, secondary: bool, days: i64) -> Result<V
     );
     let data = http::get(client, url, &mobula_headers(), 4_194_304).await?;
     let mut out = Vec::new();
-    for point in data["data"]["price_history"].as_array().cloned().unwrap_or_default() {
-        let Some(ts) = point.get(0).and_then(Value::as_i64) else { continue };
-        let Some(day) = utc_day_from_ms(ts) else { continue };
+    for point in data["data"]["price_history"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default()
+    {
+        let Some(ts) = point.get(0).and_then(Value::as_i64) else {
+            continue;
+        };
+        let Some(day) = utc_day_from_ms(ts) else {
+            continue;
+        };
         let price = point.get(1).and_then(positive);
         out.push(HistoryDay {
             day,
@@ -780,12 +916,16 @@ async fn mobula_history(client: &Client, secondary: bool, days: i64) -> Result<V
 }
 
 async fn mobula_tokens(client: &Client) -> Result<Vec<TokenQuote>> {
-    let platform = env("MARKET_MOBULA_PLATFORM_ID").ok_or_else(|| anyhow!("Mobula platform not specified"))?;
+    let platform =
+        env("MARKET_MOBULA_PLATFORM_ID").ok_or_else(|| anyhow!("Mobula platform not specified"))?;
     let mut offset = 0;
     let mut out = Vec::new();
     loop {
         let url = with_query(
-            join(&env_or("MARKET_MOBULA_BASE_URL", "https://api.mobula.io/api/1"), "market/query")?,
+            join(
+                &env_or("MARKET_MOBULA_BASE_URL", "https://api.mobula.io/api/1"),
+                "market/query",
+            )?,
             &[
                 ("sortBy", "market_cap".into()),
                 ("blockchain", platform.clone()),
@@ -797,7 +937,9 @@ async fn mobula_tokens(client: &Client) -> Result<Vec<TokenQuote>> {
         let rows = data.as_array().cloned().unwrap_or_default();
         let n = rows.len();
         for token in rows {
-            let Some(price) = positive(&token["price"]) else { continue };
+            let Some(price) = positive(&token["price"]) else {
+                continue;
+            };
             let Some(addr) = token["contracts"]
                 .as_array()
                 .and_then(|a| a.first())
@@ -827,7 +969,8 @@ async fn mobula_tokens(client: &Client) -> Result<Vec<TokenQuote>> {
 }
 
 async fn llama_tvl(client: &Client, days: i64) -> Result<Vec<HistoryDay>> {
-    let id = env("MARKET_DEFILLAMA_COIN_ID").ok_or_else(|| anyhow!("DefiLlama coin id not specified"))?;
+    let id = env("MARKET_DEFILLAMA_COIN_ID")
+        .ok_or_else(|| anyhow!("DefiLlama coin id not specified"))?;
     let base = if let Some(key) = env("MARKET_DEFILLAMA_API_KEY") {
         format!("https://pro-api.llama.fi/{key}/api/v2")
     } else {
@@ -838,8 +981,12 @@ async fn llama_tvl(client: &Client, days: i64) -> Result<Vec<HistoryDay>> {
     let cutoff = days_ago_utc(days);
     let mut out = Vec::new();
     for row in data.as_array().cloned().unwrap_or_default() {
-        let Some(ts) = row["date"].as_i64() else { continue };
-        let Some(day) = utc_day_from_unix(ts) else { continue };
+        let Some(ts) = row["date"].as_i64() else {
+            continue;
+        };
+        let Some(day) = utc_day_from_unix(ts) else {
+            continue;
+        };
         if day < cutoff {
             continue;
         }
@@ -868,7 +1015,10 @@ fn ave_id(address: &str) -> Result<String> {
 }
 
 async fn ave_prices(client: &Client, ids: &[String]) -> Result<Value> {
-    let url = join(&env_or("MARKET_AVE_BASE_URL", "https://prod.ave-api.com"), "v2/tokens/price")?;
+    let url = join(
+        &env_or("MARKET_AVE_BASE_URL", "https://prod.ave-api.com"),
+        "v2/tokens/price",
+    )?;
     http::post(
         client,
         url,
@@ -890,9 +1040,8 @@ async fn ave_coin(client: &Client, secondary: bool) -> Result<CoinQuote> {
         env("MARKET_AVE_SECONDARY_TOKEN_ID")
             .or_else(|| env("MARKET_AVE_SECONDARY_TOKEN").and_then(|a| ave_id(&a).ok()))
     } else {
-        env("MARKET_AVE_NATIVE_TOKEN_ID").or_else(|| {
-            env("MARKET_AVE_WRAPPED_NATIVE").and_then(|a| ave_id(&a).ok())
-        })
+        env("MARKET_AVE_NATIVE_TOKEN_ID")
+            .or_else(|| env("MARKET_AVE_WRAPPED_NATIVE").and_then(|a| ave_id(&a).ok()))
     }
     .ok_or_else(|| anyhow!("AVE token id not specified"))?;
     let data = ave_prices(client, std::slice::from_ref(&id)).await?;
@@ -910,9 +1059,10 @@ async fn ave_coin(client: &Client, secondary: bool) -> Result<CoinQuote> {
 
 async fn ave_tokens(client: &Client, pool: &PgPool) -> Result<Vec<TokenQuote>> {
     let chain = env("MARKET_AVE_CHAIN").ok_or_else(|| anyhow!("AVE chain not specified"))?;
-    let contracts: Vec<Vec<u8>> = sqlx::query_scalar("SELECT contract FROM token_registry ORDER BY contract LIMIT 400")
-        .fetch_all(pool)
-        .await?;
+    let contracts: Vec<Vec<u8>> =
+        sqlx::query_scalar("SELECT contract FROM token_registry ORDER BY contract LIMIT 400")
+            .fetch_all(pool)
+            .await?;
     let mut out = Vec::new();
     for chunk in contracts.chunks(200) {
         let ids: Vec<String> = chunk
@@ -921,8 +1071,12 @@ async fn ave_tokens(client: &Client, pool: &PgPool) -> Result<Vec<TokenQuote>> {
             .collect();
         let data = ave_prices(client, &ids).await?;
         for (contract, id) in chunk.iter().zip(ids) {
-            let Some(row) = ave_row(&data, &id) else { continue };
-            let Some(price) = positive(&row["current_price_usd"]) else { continue };
+            let Some(row) = ave_row(&data, &id) else {
+                continue;
+            };
+            let Some(price) = positive(&row["current_price_usd"]) else {
+                continue;
+            };
             out.push(TokenQuote {
                 contract: contract.clone(),
                 price,

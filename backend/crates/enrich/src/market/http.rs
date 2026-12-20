@@ -25,7 +25,12 @@ pub fn parse_url(raw: &str) -> Result<Url> {
     Ok(url)
 }
 
-pub async fn get(client: &Client, url: Url, headers: &[(&str, String)], limit: usize) -> Result<Value> {
+pub async fn get(
+    client: &Client,
+    url: Url,
+    headers: &[(&str, String)],
+    limit: usize,
+) -> Result<Value> {
     ensure!(allowed(&url), "invalid external endpoint");
     let mut req = client.get(url).header("Accept", "application/json");
     for (name, value) in headers {

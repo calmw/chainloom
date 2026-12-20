@@ -125,7 +125,10 @@ impl Sources {
             let credentials = hex_bytes(row["withdrawal_credentials"].as_str().unwrap_or(""));
             let signature = hex_bytes(row["signature"].as_str().unwrap_or(""));
             let amount = row["amount"].as_str().and_then(|v| v.parse::<i64>().ok());
-            if pubkey.is_empty() || credentials.is_empty() || signature.is_empty() || amount.is_none()
+            if pubkey.is_empty()
+                || credentials.is_empty()
+                || signature.is_empty()
+                || amount.is_none()
             {
                 continue;
             }
@@ -147,7 +150,8 @@ impl Sources {
             };
             let pending = rows.iter().any(|row| {
                 hex_bytes(row["pubkey"].as_str().unwrap_or("")) == pubkey
-                    && hex_bytes(row["withdrawal_credentials"].as_str().unwrap_or("")) == credentials
+                    && hex_bytes(row["withdrawal_credentials"].as_str().unwrap_or(""))
+                        == credentials
                     && hex_bytes(row["signature"].as_str().unwrap_or("")) == signature
             });
             if pending {
@@ -230,8 +234,14 @@ impl Sources {
 fn deposit_parts(data: &[u8]) -> Option<(Vec<u8>, Vec<u8>, i64, Vec<u8>)> {
     let field = |slot: usize| -> Option<Vec<u8>> {
         let start = slot * 32;
-        let offset = usize::try_from(u64::from_be_bytes(data.get(start + 24..start + 32)?.try_into().ok()?)).ok()?;
-        let len = usize::try_from(u64::from_be_bytes(data.get(offset + 24..offset + 32)?.try_into().ok()?)).ok()?;
+        let offset = usize::try_from(u64::from_be_bytes(
+            data.get(start + 24..start + 32)?.try_into().ok()?,
+        ))
+        .ok()?;
+        let len = usize::try_from(u64::from_be_bytes(
+            data.get(offset + 24..offset + 32)?.try_into().ok()?,
+        ))
+        .ok()?;
         data.get(offset + 32..offset + 32 + len).map(|b| b.to_vec())
     };
     let pubkey = field(0)?;

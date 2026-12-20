@@ -200,7 +200,10 @@ pub fn method_filters(raw: &str) -> Result<Vec<Vec<u8>>, StatusCode> {
 }
 pub async fn resolved_methods(p: &PgPool, params: &Params) -> Result<Vec<Vec<u8>>, StatusCode> {
     let mut ids = method_filters(params.get("methods").map(String::as_str).unwrap_or(""))?;
-    let names_raw = params.get("methods_names").map(String::as_str).unwrap_or("");
+    let names_raw = params
+        .get("methods_names")
+        .map(String::as_str)
+        .unwrap_or("");
     if !names_raw.is_empty() {
         let names = method_names(p).await?;
         for name in names_raw
@@ -245,13 +248,12 @@ async fn advanced_search_params(p: &PgPool, params: &Params) -> Result<V, Status
             let Ok(addr) = bytes(part, 20) else {
                 continue;
             };
-            if let Some(item) = sqlx::query_scalar::<_, V>(
-                "SELECT item FROM explorer_tokens WHERE contract=$1",
-            )
-            .bind(&addr)
-            .fetch_optional(p)
-            .await
-            .map_err(db)?
+            if let Some(item) =
+                sqlx::query_scalar::<_, V>("SELECT item FROM explorer_tokens WHERE contract=$1")
+                    .bind(&addr)
+                    .fetch_optional(p)
+                    .await
+                    .map_err(db)?
             {
                 tokens.insert(format!("0x{}", hex::encode(&addr)), item);
             }
@@ -259,11 +261,7 @@ async fn advanced_search_params(p: &PgPool, params: &Params) -> Result<V, Status
     }
     Ok(json!({"methods": methods, "tokens": tokens}))
 }
-pub async fn advanced_items(
-    p: &PgPool,
-    params: &Params,
-    limit: i64,
-) -> Result<Vec<V>, StatusCode> {
+pub async fn advanced_items(p: &PgPool, params: &Params, limit: i64) -> Result<Vec<V>, StatusCode> {
     let parse = |key: &str, native: bool| -> Result<Vec<Vec<u8>>, ErrCode> {
         let raw = params.get(key).map(String::as_str).unwrap_or("");
         if raw.is_empty() {
@@ -306,12 +304,7 @@ pub async fn advanced_items(
                 .get("address_relation")
                 .is_some_and(|v| v.eq_ignore_ascii_case("and")),
         )
-        .bind(
-            params
-                .get("address")
-                .map(|v| bytes(v, 20))
-                .transpose()?,
-        )
+        .bind(params.get("address").map(|v| bytes(v, 20)).transpose()?)
         .bind(resolved_methods(p, params).await?)
         .fetch_all(p)
         .await
@@ -1006,22 +999,31 @@ pub async fn get(p: &PgPool, path: &str, params: &Params, csv: bool) -> Result<V
 }
 
 static VERSIONS: std::sync::LazyLock<crate::cache::Managed<(), Vec<String>>> =
-    std::sync::LazyLock::new(|| crate::cache::Managed::new("compiler", "COMPILER", 1, 3600,
-        |_, v: &Vec<String>| 128 + v.iter().map(|s| 24 + s.len()).sum::<usize>()));
+    std::sync::LazyLock::new(|| {
+        crate::cache::Managed::new("compiler", "COMPILER", 1, 3600, |_, v: &Vec<String>| {
+            128 + v.iter().map(|s| 24 + s.len()).sum::<usize>()
+        })
+    });
 
 pub async fn report_cache() {
     VERSIONS.report().await;
 }
 
 async fn compiler_versions() -> Vec<String> {
-    VERSIONS.load((), async {
-        let fetched = fetch_compiler_versions().await.unwrap_or_default();
-        Ok::<_, ()>(if fetched.is_empty() {
-            vec![std::env::var("SOLC_VERSION").unwrap_or_else(|_| "v0.8.30+commit.73712a01".into())]
-        } else {
-            fetched
+    VERSIONS
+        .load((), async {
+            let fetched = fetch_compiler_versions().await.unwrap_or_default();
+            Ok::<_, ()>(if fetched.is_empty() {
+                vec![
+                    std::env::var("SOLC_VERSION")
+                        .unwrap_or_else(|_| "v0.8.30+commit.73712a01".into()),
+                ]
+            } else {
+                fetched
+            })
         })
-    }).await.unwrap_or_default()
+        .await
+        .unwrap_or_default()
 }
 
 async fn fetch_compiler_versions() -> Result<Vec<String>, ()> {

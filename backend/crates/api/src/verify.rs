@@ -43,7 +43,10 @@ pub async fn submit(
             let mut payload = standard_input(&address, headers, request).await?;
             if method.starts_with("vyper") {
                 payload["language"] = json!("vyper");
-                if payload["file"].as_str().is_some_and(|f| f.ends_with(".sol")) {
+                if payload["file"]
+                    .as_str()
+                    .is_some_and(|f| f.ends_with(".sol"))
+                {
                     payload["file"] = json!(vyper_file(&payload));
                 }
             }
@@ -64,7 +67,13 @@ pub async fn submit(
             let body = axum::body::to_bytes(request.into_body(), 512 * 1024)
                 .await
                 .map_err(|_| StatusCode::UNPROCESSABLE_ENTITY)?;
-            stylus_payload(&queries, &address, &body, method == "stylus-github-repository").await?
+            stylus_payload(
+                &queries,
+                &address,
+                &body,
+                method == "stylus-github-repository",
+            )
+            .await?
         }
         "proxy" => proxy_payload(&queries, &address).await?,
         _ => {
@@ -170,7 +179,10 @@ async fn sourcify_payload(q: &Queries, address: &Address) -> Result<Value, Statu
     let mut sources = serde_json::Map::new();
     if let Some(map) = body["sources"].as_object() {
         for (name, value) in map {
-            let content = value["content"].as_str().or_else(|| value.as_str()).unwrap_or("");
+            let content = value["content"]
+                .as_str()
+                .or_else(|| value.as_str())
+                .unwrap_or("");
             sources.insert(name.clone(), json!(content));
         }
     }
@@ -196,12 +208,13 @@ async fn stylus_payload(
     github: bool,
 ) -> Result<Value, StatusCode> {
     let req: Value = serde_json::from_slice(body).unwrap_or(json!({}));
-    let runtime: Vec<u8> = sqlx::query_scalar("SELECT runtime_code FROM current_contract_codes WHERE address=$1")
-        .bind(crate::v2::bytes(&format!("{address:#x}"), 20)?)
-        .fetch_optional(q.0.pool())
-        .await
-        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?
-        .ok_or(StatusCode::NOT_FOUND)?;
+    let runtime: Vec<u8> =
+        sqlx::query_scalar("SELECT runtime_code FROM current_contract_codes WHERE address=$1")
+            .bind(crate::v2::bytes(&format!("{address:#x}"), 20)?)
+            .fetch_optional(q.0.pool())
+            .await
+            .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?
+            .ok_or(StatusCode::NOT_FOUND)?;
     if !runtime.starts_with(&[0xef, 0xf0, 0x00, 0x00]) {
         return Err(StatusCode::UNPROCESSABLE_ENTITY);
     }
@@ -228,8 +241,13 @@ async fn stylus_payload(
 }
 
 async fn github_sources(req: &Value) -> Result<Value, StatusCode> {
-    let repo = req["repository_url"].as_str().ok_or(StatusCode::UNPROCESSABLE_ENTITY)?;
-    let commit = req["commit"].as_str().or(req["commit_hash"].as_str()).ok_or(StatusCode::UNPROCESSABLE_ENTITY)?;
+    let repo = req["repository_url"]
+        .as_str()
+        .ok_or(StatusCode::UNPROCESSABLE_ENTITY)?;
+    let commit = req["commit"]
+        .as_str()
+        .or(req["commit_hash"].as_str())
+        .ok_or(StatusCode::UNPROCESSABLE_ENTITY)?;
     let prefix = req["path_prefix"].as_str().unwrap_or("").trim_matches('/');
     let (owner, name) = github_repo(repo).ok_or(StatusCode::UNPROCESSABLE_ENTITY)?;
     if commit.is_empty() || commit.len() > 64 || !commit.chars().all(|c| c.is_ascii_hexdigit()) {
@@ -269,8 +287,12 @@ fn github_repo(url: &str) -> Option<(String, String)> {
     let name = parts.next()?.trim_end_matches(".git").to_string();
     if owner.is_empty()
         || name.is_empty()
-        || !owner.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
-        || !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == '.')
+        || !owner
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+        || !name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == '.')
     {
         return None;
     }
@@ -311,12 +333,13 @@ async fn proxy_payload(q: &Queries, address: &Address) -> Result<Value, StatusCo
     .await
     .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
     let (compiler, sources, abi, language) = verified.ok_or(StatusCode::UNPROCESSABLE_ENTITY)?;
-    let runtime: Vec<u8> = sqlx::query_scalar("SELECT runtime_code FROM current_contract_codes WHERE address=$1")
-        .bind(crate::v2::bytes(&format!("{address:#x}"), 20)?)
-        .fetch_optional(pool)
-        .await
-        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?
-        .ok_or(StatusCode::NOT_FOUND)?;
+    let runtime: Vec<u8> =
+        sqlx::query_scalar("SELECT runtime_code FROM current_contract_codes WHERE address=$1")
+            .bind(crate::v2::bytes(&format!("{address:#x}"), 20)?)
+            .fetch_optional(pool)
+            .await
+            .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?
+            .ok_or(StatusCode::NOT_FOUND)?;
     let source_map = sources
         .as_object()
         .map(|map| {
@@ -465,7 +488,9 @@ fn read_standard_json(
         *compiler_version = Some(version.to_string());
     }
     if input["settings"]["optimizer"]["enabled"].as_bool() == Some(true) {
-        *optimizer_runs = input["settings"]["optimizer"]["runs"].as_u64().or(Some(200));
+        *optimizer_runs = input["settings"]["optimizer"]["runs"]
+            .as_u64()
+            .or(Some(200));
     }
     if let Some(evm) = input["settings"]["evmVersion"]
         .as_str()
@@ -502,6 +527,43 @@ fn optimizer_runs(req: &Value) -> Option<u64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn github_repo_parses_https_urls() {
+        assert_eq!(
+            github_repo("https://github.com/offchainlabs/cargo-stylus"),
+            Some(("offchainlabs".into(), "cargo-stylus".into()))
+        );
+        assert_eq!(
+            github_repo("https://github.com/user/repo.git/"),
+            Some(("user".into(), "repo".into()))
+        );
+        assert!(github_repo("https://example.com/user/repo").is_none());
+        assert!(github_repo("https://github.com/").is_none());
+    }
+
+    #[test]
+    fn language_name_normalizes_providers() {
+        assert_eq!(language_name("Vyper"), "vyper");
+        assert_eq!(language_name("Stylus"), "stylus_rust");
+        assert_eq!(language_name("Yul"), "yul");
+        assert_eq!(language_name("Solidity"), "solidity");
+    }
+
+    #[test]
+    fn vyper_file_prefers_vy_suffix() {
+        let payload = json!({
+            "sources": {
+                "Ignored.sol": "ignored",
+                "Token.vy": "code"
+            }
+        });
+        assert_eq!(vyper_file(&payload), "Token.vy");
+        assert_eq!(
+            vyper_file(&json!({"sources": {"Only.sol": "x"}})),
+            "Contract.vy"
+        );
+    }
 
     #[test]
     fn standard_json_keeps_compiler_settings() {

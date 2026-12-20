@@ -18,9 +18,9 @@ mod proxy;
 mod read;
 mod resources;
 mod revert;
-mod state_changes;
 mod services;
 mod standard;
+mod state_changes;
 mod v2;
 mod verify;
 pub fn router(queries: Option<Queries>) -> Router {
@@ -48,7 +48,10 @@ pub fn router(queries: Option<Queries>) -> Router {
         )
         .route("/api/eth-rpc", axum::routing::post(eth_rpc::handle))
         .route("/api/v1/eth-rpc", axum::routing::post(eth_rpc::handle))
-        .route("/api/legacy/eth/{method}", axum::routing::post(eth_rpc::legacy))
+        .route(
+            "/api/legacy/eth/{method}",
+            axum::routing::post(eth_rpc::legacy),
+        )
         .route("/api/v1/supply", get(standard::supply_route))
         .route("/api/supply", get(standard::supply_route))
         .route("/api", get(compat::scan))
@@ -104,7 +107,10 @@ pub fn router(queries: Option<Queries>) -> Router {
                 .delete(account::handle)
                 .post(account::handle),
         )
-        .route("/api/account/v2/tags/address/{hash}", get(standard::address_tags))
+        .route(
+            "/api/account/v2/tags/address/{hash}",
+            get(standard::address_tags),
+        )
         .route(
             "/api/account/v2/tags/transaction/{hash}",
             get(standard::transaction_tags),

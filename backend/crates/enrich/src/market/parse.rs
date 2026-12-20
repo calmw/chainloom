@@ -108,6 +108,9 @@ mod tests {
         assert_eq!(positive(&json!(12.5)).as_deref(), Some("12.5"));
         assert_eq!(positive(&json!("0")).as_deref(), None);
         assert_eq!(utc_day_from_unix(0).as_deref(), Some("1970-01-01"));
-        assert_eq!(utc_day_from_unix(1_704_067_200).as_deref(), Some("2024-01-01"));
+        assert_eq!(
+            utc_day_from_unix(1_704_067_200).as_deref(),
+            Some("2024-01-01")
+        );
     }
 }
