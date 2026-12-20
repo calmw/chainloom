@@ -230,6 +230,10 @@ if __name__ == "__main__":
         accounts(sql,address)
         assert sql("SELECT count(*) FROM state_changes") == "0"
         assert sql("SELECT count(*) FROM jobs WHERE kind='state_changes'") == "0"
+        sp.run(
+            ["psql", os.environ["DATABASE_URL"], "-X", "-v", "ON_ERROR_STOP=1", "-f", "tests/review_fixes.sql"],
+            check=True,
+        )
         print("PASS: gap recovery, restart, reorg, tx re-inclusion, worker, independent API")
     finally:
         for child in procs:
