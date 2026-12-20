@@ -68,6 +68,7 @@ services:
     command: [run, --mode, worker]
     environment:
       <<: *node
+      RPC_URL: ${WORKER_RPC_URL:-${RPC_URL}}
       MARKET_URL: ${MARKET_URL:-}
       IPFS_GATEWAY: ${IPFS_GATEWAY:-}
       DATABASE_URL: postgres://chainloom_worker:${WORKER_PASSWORD}@postgres/chainloom
