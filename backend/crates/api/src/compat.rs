@@ -41,6 +41,23 @@ struct Block {
     parent_hash: String,
 }
 #[derive(SimpleObject)]
+struct Token {
+    contract_address_hash: String,
+    symbol: Option<String>,
+    name: Option<String>,
+    decimals: Option<String>,
+    total_supply: Option<String>,
+    holder_count: Option<i64>,
+}
+#[derive(SimpleObject)]
+struct Log {
+    transaction_hash: String,
+    index: i64,
+    address_hash: String,
+    data: String,
+    first_topic: Option<String>,
+}
+#[derive(SimpleObject)]
 struct TokenTransfer {
     transaction_hash: String,
     log_index: i64,
@@ -95,20 +112,10 @@ impl Root {
             .fetch_optional(ctx.data::<PgPool>()?)
             .await
             .map_err(|_| "database unavailable")?;
-        Ok(v.map(|v| Transaction {
-            hash,
-            block_number: v["block_number"].as_i64().unwrap_or_default(),
-            value: field(&v, "value"),
-            gas_used: field(&v, "gas_used"),
-            from_address_hash: field(&v["from"], "hash"),
-            to_address_hash: v["to"]["hash"].as_str().map(str::to_owned),
-            input: field(&v, "raw_input"),
-            status: field(&v, "status"),
-            block_hash: field(&v, "block_hash"),
-            nonce: v["nonce"]
-                .as_i64()
-                .map(|n| n.to_string())
-                .or(v["nonce"].as_str().map(str::to_owned)),
+        Ok(v.map(|v| {
+            let mut tx = transaction_from(&v);
+            tx.hash = hash;
+            tx
         }))
     }
     async fn block(&self, ctx: &Context<'_>, number: i64) -> async_graphql::Result<Option<Block>> {
@@ -128,6 +135,94 @@ impl Root {
             parent_hash: field(&v, "parent_hash"),
         }))
     }
+    async fn token(
+        &self,
+        ctx: &Context<'_>,
+        contract_address_hash: String,
+    ) -> async_graphql::Result<Option<Token>> {
+        let row: Option<Value> = sqlx::query_scalar(
+            "SELECT jsonb_build_object('symbol',symbol,'name',name,'decimals',item->>'decimals','total_supply',item->>'total_supply','holder_count',item->>'holders_count') FROM explorer_tokens WHERE contract=$1",
+        )
+        .bind(v2::bytes(&contract_address_hash, 20).map_err(|_| "invalid token")?)
+        .fetch_optional(ctx.data::<PgPool>()?)
+        .await
+        .map_err(|_| "database unavailable")?;
+        Ok(row.map(|v| Token {
+            contract_address_hash,
+            symbol: v["symbol"].as_str().map(str::to_owned),
+            name: v["name"].as_str().map(str::to_owned),
+            decimals: v["decimals"].as_str().map(str::to_owned),
+            total_supply: v["total_supply"].as_str().map(str::to_owned),
+            holder_count: v["holder_count"].as_str().and_then(|n| n.parse().ok()),
+        }))
+    }
+    async fn logs(
+        &self,
+        ctx: &Context<'_>,
+        transaction_hash: String,
+        count: Option<i32>,
+    ) -> async_graphql::Result<Vec<Log>> {
+        let limit = count.unwrap_or(50).clamp(1, 50) as i64;
+        let rows: Vec<Value> = sqlx::query_scalar(
+            "SELECT item FROM explorer_logs WHERE tx_hash=$1 ORDER BY log_index LIMIT $2",
+        )
+        .bind(v2::bytes(&transaction_hash, 32).map_err(|_| "invalid transaction hash")?)
+        .bind(limit)
+        .fetch_all(ctx.data::<PgPool>()?)
+        .await
+        .map_err(|_| "database unavailable")?;
+        Ok(rows
+            .iter()
+            .map(|v| Log {
+                transaction_hash: transaction_hash.clone(),
+                index: v["index"].as_i64().or(v["log_index"].as_i64()).unwrap_or_default(),
+                address_hash: field(&v["address"], "hash"),
+                data: field(v, "data"),
+                first_topic: v["topics"].get(0).and_then(|t| t.as_str()).map(str::to_owned),
+            })
+            .collect())
+    }
+    async fn transactions(
+        &self,
+        ctx: &Context<'_>,
+        count: Option<i32>,
+    ) -> async_graphql::Result<Vec<Transaction>> {
+        let limit = count.unwrap_or(10).clamp(1, 50) as i64;
+        let rows: Vec<Value> = sqlx::query_scalar(
+            "SELECT item FROM explorer_txs ORDER BY height DESC, tx_index DESC LIMIT $1",
+        )
+        .bind(limit)
+        .fetch_all(ctx.data::<PgPool>()?)
+        .await
+        .map_err(|_| "database unavailable")?;
+        Ok(rows.iter().map(transaction_from).collect())
+    }
+    async fn blocks(
+        &self,
+        ctx: &Context<'_>,
+        count: Option<i32>,
+    ) -> async_graphql::Result<Vec<Block>> {
+        let limit = count.unwrap_or(10).clamp(1, 50) as i64;
+        let rows: Vec<Value> = sqlx::query_scalar(
+            "SELECT item FROM explorer_blocks WHERE canonical ORDER BY height DESC LIMIT $1",
+        )
+        .bind(limit)
+        .fetch_all(ctx.data::<PgPool>()?)
+        .await
+        .map_err(|_| "database unavailable")?;
+        Ok(rows
+            .iter()
+            .map(|v| Block {
+                number: v["height"].as_i64().unwrap_or_default(),
+                hash: field(v, "hash"),
+                gas_used: field(v, "gas_used"),
+                gas_limit: field(v, "gas_limit"),
+                timestamp: field(v, "timestamp"),
+                miner_hash: v["miner"]["hash"].as_str().map(str::to_owned),
+                parent_hash: field(v, "parent_hash"),
+            })
+            .collect())
+    }
     async fn token_transfers(
         &self,
         ctx: &Context<'_>,
@@ -144,6 +239,23 @@ impl Root {
         .await
         .map_err(|_| "database unavailable")?;
         Ok(rows.iter().map(transfer).collect())
+    }
+}
+fn transaction_from(v: &Value) -> Transaction {
+    Transaction {
+        hash: field(v, "hash"),
+        block_number: v["block_number"].as_i64().unwrap_or_default(),
+        value: field(v, "value"),
+        gas_used: field(v, "gas_used"),
+        from_address_hash: field(&v["from"], "hash"),
+        to_address_hash: v["to"]["hash"].as_str().map(str::to_owned),
+        input: field(v, "raw_input"),
+        status: field(v, "status"),
+        block_hash: field(v, "block_hash"),
+        nonce: v["nonce"]
+            .as_i64()
+            .map(|n| n.to_string())
+            .or(v["nonce"].as_str().map(str::to_owned)),
     }
 }
 async fn load_address(pool: &PgPool, hash: &str) -> async_graphql::Result<Address> {
@@ -172,7 +284,7 @@ pub async fn graphql(
     let pool = q.ok_or(StatusCode::SERVICE_UNAVAILABLE)?.0.pool().clone();
     let schema = Schema::build(Root, EmptyMutation, EmptySubscription)
         .limit_depth(8)
-        .limit_complexity(100)
+        .limit_complexity(200)
         .data(pool)
         .finish();
     Ok(Json(schema.execute(request).await))
@@ -280,6 +392,15 @@ pub async fn scan(
  }
  ("stats","ethsupply")|("stats","coinsupply")=>sqlx::query_scalar::<_,String>("SELECT coalesce(sum(value),0)::text FROM current_balances WHERE contract IS NULL").fetch_optional(p).await.map_err(v2::db)?.map(Value::String),
  ("stats","ethprice")|("stats","coinprice")=>sqlx::query_scalar("SELECT jsonb_build_object('ethusd',closing_price::text,'ethusd_timestamp',extract(epoch FROM day::timestamp)::bigint::text) FROM native_market_history ORDER BY day DESC LIMIT 1").fetch_optional(p).await.map_err(v2::db)?,
+ ("stats","dailytx")|("stats","dailytransactions")=>{
+  let items=sqlx::query_scalar::<_,Value>("SELECT jsonb_build_object('unixTimeStamp',extract(epoch FROM day)::bigint,'transactionCount',n) FROM (SELECT date_trunc('day',b.timestamp) AS day, count(*) AS n FROM blocks b JOIN canonical_transactions c ON c.block_hash=b.hash WHERE b.canonical GROUP BY 1 ORDER BY 1 DESC LIMIT 100) d").fetch_all(p).await.map_err(v2::db)?;
+  Some(Value::Array(items))
+ }
+ ("proxy","eth_getBlockByNumber")=>{
+  let height=if arg("tag").is_empty()||arg("tag")=="latest"{sqlx::query_scalar::<_,i64>("SELECT live_height FROM chain_state").fetch_optional(p).await.map_err(v2::db)?.unwrap_or(0)}else{i64::from_str_radix(arg("tag").trim_start_matches("0x"),16).unwrap_or(0)};
+  let block:Option<Value>=sqlx::query_scalar("SELECT item FROM explorer_blocks WHERE canonical AND height=$1").bind(height).fetch_optional(p).await.map_err(v2::db)?;
+  return Ok(Json(json!({"jsonrpc":"2.0","id":1,"result":block})))
+ }
  ("stats","tokensupply")=>sqlx::query_scalar::<_,String>("SELECT total_supply::text FROM tokens WHERE contract=$1").bind(v2::bytes(arg("contractaddress"),20)?).fetch_optional(p).await.map_err(v2::db)?.map(Value::String),
  ("block","getblockreward")=>{
   let height=parse("blockno",-1)?;
@@ -315,6 +436,11 @@ pub async fn scan(
  ("proxy","eth_getTransactionByHash")=>{
   let tx:Option<Value>=sqlx::query_scalar("SELECT jsonb_build_object('hash',item->'hash','blockHash',item->'block_hash','blockNumber','0x'||to_hex(height),'from',item->'from'->>'hash','to',item->'to'->>'hash','value','0x'||to_hex(value::numeric),'input',item->'raw_input','nonce','0x'||to_hex((item->>'nonce')::bigint)) FROM explorer_txs WHERE tx_hash=$1").bind(v2::bytes(arg("txhash").if_empty(arg("hash")),32)?).fetch_optional(p).await.map_err(v2::db)?;
   return Ok(Json(json!({"jsonrpc":"2.0","id":1,"result":tx})))
+ }
+ ("block","eth_getBlockByNumber")=>{
+  let height=parse_block(arg("tag").trim_start_matches("0x")).unwrap_or(0);
+  let block:Option<Value>=sqlx::query_scalar("SELECT item FROM explorer_blocks WHERE canonical AND height=$1").bind(height).fetch_optional(p).await.map_err(v2::db)?;
+  return Ok(Json(json!({"jsonrpc":"2.0","id":1,"result":block})))
  }
  ("proxy","eth_getTransactionReceipt")=>{
   let rec:Option<Value>=sqlx::query_scalar("SELECT jsonb_build_object('transactionHash',cl_hex(tx_hash),'blockHash',cl_hex(block_hash),'status','0x'||to_hex(r.status),'gasUsed','0x'||to_hex(r.gas_used::bigint)) FROM receipts r JOIN canonical_transactions USING(block_hash,tx_index) WHERE tx_hash=$1").bind(v2::bytes(arg("txhash").if_empty(arg("hash")),32)?).fetch_optional(p).await.map_err(v2::db)?;
