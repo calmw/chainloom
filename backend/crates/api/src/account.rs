@@ -188,6 +188,71 @@ fn recover(message: &str, signature: &str) -> Result<String, StatusCode> {
     Ok(format!("0x{}", hex::encode(&hash.as_slice()[12..])))
 }
 
+pub async fn link_email(
+    State(q): State<Option<Queries>>,
+    headers: HeaderMap,
+    body: axum::body::Bytes,
+) -> Result<Response, StatusCode> {
+    let token = bearer(&headers).ok_or(StatusCode::UNAUTHORIZED)?;
+    let q = pool(q)?;
+    let body: Value = serde_json::from_slice(&body).map_err(|_| StatusCode::BAD_REQUEST)?;
+    if body["email"].as_str().is_none() || body["otp"].as_str().is_none() {
+        return Err(StatusCode::UNPROCESSABLE_ENTITY);
+    }
+    let data: Option<Value> = sqlx::query_scalar("SELECT cl_link($1,'email',$2)")
+        .bind(Sha256::digest(token.as_bytes()).to_vec())
+        .bind(body)
+        .fetch_one(q.0.pool())
+        .await
+        .map_err(super::v2::db)?;
+    let data = data.ok_or(StatusCode::UNAUTHORIZED)?;
+    if data["invalid"] == true {
+        return Err(StatusCode::UNPROCESSABLE_ENTITY);
+    }
+    Ok(session(&token, data))
+}
+
+pub async fn link_address(
+    State(q): State<Option<Queries>>,
+    headers: HeaderMap,
+    body: axum::body::Bytes,
+) -> Result<Response, StatusCode> {
+    let token = bearer(&headers).ok_or(StatusCode::UNAUTHORIZED)?;
+    let q = pool(q)?;
+    let body: Value = serde_json::from_slice(&body).map_err(|_| StatusCode::BAD_REQUEST)?;
+    let message = body["message"]
+        .as_str()
+        .ok_or(StatusCode::UNPROCESSABLE_ENTITY)?;
+    let signature = body["signature"]
+        .as_str()
+        .or(body["signed_message"].as_str())
+        .ok_or(StatusCode::UNPROCESSABLE_ENTITY)?;
+    let nonce = message
+        .lines()
+        .find_map(|line| line.strip_prefix("Nonce: "))
+        .ok_or(StatusCode::UNPROCESSABLE_ENTITY)?;
+    let recovered = recover(message, signature)?;
+    let consumed: Value = sqlx::query_scalar("SELECT cl_login('consume_nonce',$1,'{}')")
+        .bind(nonce)
+        .fetch_one(q.0.pool())
+        .await
+        .map_err(super::v2::db)?;
+    if consumed["ok"] != true {
+        return Err(StatusCode::UNAUTHORIZED);
+    }
+    let data: Option<Value> = sqlx::query_scalar("SELECT cl_link($1,'address',$2)")
+        .bind(Sha256::digest(token.as_bytes()).to_vec())
+        .bind(json!({"address": recovered}))
+        .fetch_one(q.0.pool())
+        .await
+        .map_err(super::v2::db)?;
+    let data = data.ok_or(StatusCode::UNAUTHORIZED)?;
+    if data["invalid"] == true {
+        return Err(StatusCode::UNPROCESSABLE_ENTITY);
+    }
+    Ok(session(&token, data))
+}
+
 pub async fn handle(
     State(q): State<Option<Queries>>,
     OriginalUri(uri): OriginalUri,

@@ -49,6 +49,14 @@ pub fn router(queries: Option<Queries>) -> Router {
             axum::routing::post(account::confirm_otp),
         )
         .route(
+            "/api/account/v2/email/link",
+            axum::routing::post(account::link_email),
+        )
+        .route(
+            "/api/account/v2/address/link",
+            axum::routing::post(account::link_address),
+        )
+        .route(
             "/api/account/auth/logout",
             get(account::logout).post(account::logout),
         )
