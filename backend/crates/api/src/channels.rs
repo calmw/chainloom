@@ -19,6 +19,9 @@ pub fn start(pool: Option<PgPool>) -> Bus {
     if let Some(pool) = pool {
         tokio::spawn(async move {
             let mut last = None;
+            let mut seen = None::<String>;
+            let mut boundary = None::<String>;
+            let mut after = 0_i64;
             let mut pending = std::collections::HashSet::<String>::new();
             let mut status = Value::Null;
             let mut interval = tokio::time::interval(Duration::from_secs(2));
@@ -26,100 +29,83 @@ pub fn start(pool: Option<PgPool>) -> Bus {
             loop {
                 interval.tick().await;
                 if tx.receiver_count() == 0 {
+                    seen = None;
+                    boundary = None;
+                    after = 0;
                     status = Value::Null;
                     continue;
                 }
                 let emit = |topic: &str, name: &str, payload: Value| {
                     let _ = tx.send(Arc::new((topic.to_string(), name.to_string(), payload)));
                 };
-                for _ in 0..8 {
-                    let Ok(rows) = sqlx::query_as::<_, (i64, String, String, Value)>(include_str!(
-                        "sql/balance_events.sql"
-                    ))
-                    .fetch_all(&pool)
-                    .await
-                    else {
-                        break;
-                    };
-                    if rows.is_empty() {
-                        break;
-                    }
-                    for (id, topic, event, payload) in rows {
-                        if event == "coin_balance" {
-                            let value = payload["value"].as_str().unwrap_or("0");
-                            let height = payload["block_number"].as_i64().unwrap_or(0);
-                            let rate = sqlx::query_scalar::<_, Option<String>>(
-                                "SELECT closing_price::text FROM native_market_history WHERE day BETWEEN current_date-1 AND current_date ORDER BY day DESC LIMIT 1",
-                            )
-                            .fetch_optional(&pool)
-                            .await
-                            .ok()
-                            .flatten()
-                            .flatten();
-                            emit(
-                                &topic,
-                                "balance",
-                                json!({"balance":value,"block_number":height,"exchange_rate":rate}),
-                            );
-                            emit(
-                                &topic,
-                                "current_coin_balance",
-                                json!({"coin_balance":value,"block_number":height,"exchange_rate":rate}),
-                            );
-                            emit(
-                                &topic,
-                                "coin_balance",
-                                json!({"coin_balance":value,"block_number":height,"exchange_rate":rate}),
-                            );
-                        } else if let (Some(address), Some(contract)) =
-                            (payload["address"].as_str(), payload["contract"].as_str())
-                        {
-                            if let Ok(addr) = v2::bytes(address, 20)
-                                && let Ok(token) = v2::bytes(contract, 20)
-                            {
-                                let standard: Option<String> = sqlx::query_scalar(
-                                    "SELECT standard FROM explorer_tokens WHERE contract=$1",
-                                )
-                                .bind(&token)
-                                .fetch_optional(&pool)
-                                .await
-                                .ok()
-                                .flatten();
-                                if let Some(standard) = standard {
-                                    let event_name = match standard.as_str() {
-                                        "ERC-721" => "updated_token_balances_erc_721",
-                                        "ERC-1155" => "updated_token_balances_erc_1155",
-                                        "ERC-404" => "updated_token_balances_erc_404",
-                                        _ => "updated_token_balances_erc_20",
-                                    };
-                                    if let Ok(mut items) = sqlx::query_scalar::<_, Value>(
-                                        "SELECT jsonb_build_object('token',item,'value',value::text,'token_id',token_id::text,'token_instance',null) FROM current_balances JOIN explorer_tokens USING(contract) WHERE address=$1 AND value>0 AND standard=$2 ORDER BY contract,token_id LIMIT 51",
-                                    )
-                                    .bind(&addr)
-                                    .bind(&standard)
-                                    .fetch_all(&pool)
-                                    .await
-                                    {
-                                        let overflow = items.len() > 50;
-                                        items.truncate(50);
-                                        emit(
-                                            &topic,
-                                            event_name,
-                                            json!({"overflow":overflow,"token_balances":items}),
-                                        );
-                                    }
-                                }
-                            }
-                            emit(
-                                &topic,
-                                "token_balance",
-                                json!({"block_number":payload["block_number"]}),
-                            );
+                // No global acknowledgement: each process has independent local subscribers.
+                if boundary.is_none() {
+                    boundary = sqlx::query_scalar("SELECT pg_current_snapshot()::text")
+                        .fetch_one(&pool)
+                        .await
+                        .ok();
+                }
+                if seen.is_none() {
+                    seen = boundary.take();
+                }
+                if let (Some(start), Some(end)) = (&seen, &boundary) {
+                    let mut drained = false;
+                    for _ in 0..8 {
+                        let Ok(rows) = sqlx::query_as::<_, (i64, String, String, Value)>(
+                            include_str!("sql/balance_events.sql"),
+                        )
+                        .bind(start)
+                        .bind(end)
+                        .bind(after)
+                        .fetch_all(&pool)
+                        .await
+                        else {
+                            eprintln!("balance event query failed, retrying snapshot");
+                            break;
+                        };
+                        if rows.is_empty() {
+                            drained = true;
+                            after = 0;
+                            break;
                         }
-                        let _ = sqlx::query("UPDATE chain_events SET published_at=now() WHERE id=$1")
-                            .bind(id)
-                            .execute(&pool)
-                            .await;
+                        for (id, topic, event, mut payload) in rows {
+                            after = id;
+                            if event == "coin_balance" {
+                                emit(
+                                    &topic,
+                                    "balance",
+                                    json!({"balance":payload["value"],"block_number":payload["block_number"],"exchange_rate":payload["exchange_rate"]}),
+                                );
+                                payload["coin_balance"] = payload["value"].take();
+                                emit(&topic, "current_coin_balance", payload.clone());
+                                emit(&topic, "coin_balance", payload);
+                            } else {
+                                let name = match payload["standard"].as_str() {
+                                    Some("ERC-721") => "updated_token_balances_erc_721",
+                                    Some("ERC-1155") => "updated_token_balances_erc_1155",
+                                    Some("ERC-404") => "updated_token_balances_erc_404",
+                                    _ => "updated_token_balances_erc_20",
+                                };
+                                if let Some(items) = payload["items"].as_array_mut() {
+                                    let overflow = items.len() > 50;
+                                    items.truncate(50);
+                                    emit(
+                                        &topic,
+                                        name,
+                                        json!({"overflow":overflow,"token_balances":items}),
+                                    );
+                                }
+                                emit(
+                                    &topic,
+                                    "token_balance",
+                                    json!({"block_number":payload["block_number"]}),
+                                );
+                            }
+                        }
+                        tokio::task::yield_now().await;
+                    }
+                    if drained {
+                        seen = boundary.take();
                     }
                 }
                 if let Ok(s) = v2::status(&pool).await
@@ -150,11 +136,10 @@ pub fn start(pool: Option<PgPool>) -> Bus {
                             "pending_transaction",
                             json!({"pending_transaction":count}),
                         );
-                        if let Ok(items) = sqlx::query_scalar::<_, Value>(
-                            "SELECT item FROM explorer_pending",
-                        )
-                        .fetch_all(&pool)
-                        .await
+                        if let Ok(items) =
+                            sqlx::query_scalar::<_, Value>("SELECT item FROM explorer_pending")
+                                .fetch_all(&pool)
+                                .await
                         {
                             by_address(&items, "pending_transaction", "transactions", &emit);
                         }
@@ -302,7 +287,8 @@ pub fn start(pool: Option<PgPool>) -> Bus {
                         json!({"transactions":items}),
                     );
                     by_address(&items, "transaction", "transactions", &emit);
-                    let block_transfers = transfers_by_block.remove(&block_hash).unwrap_or_default();
+                    let block_transfers =
+                        transfers_by_block.remove(&block_hash).unwrap_or_default();
                     if !block_transfers.is_empty() {
                         by_address(&block_transfers, "token_transfer", "token_transfers", &emit);
                         let mut counts = HashMap::new();
