@@ -142,6 +142,10 @@ pub async fn handler(
         ["transactions", hash] if *hash != "stats" => {
             crate::proxy::enrich_transaction(q.0.pool(), &mut data).await
         }
+        ["proxy", "account-abstraction", "operations"]
+        | ["proxy", "account-abstraction", "operations", _] => {
+            crate::aa::enrich_list(q.0.pool(), &mut data).await
+        }
         _ => {}
     }
     if csv {

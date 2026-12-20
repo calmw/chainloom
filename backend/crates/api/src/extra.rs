@@ -283,48 +283,7 @@ pub async fn write(
 }
 
 async fn factories(p: &PgPool) -> Result<Vec<V>, StatusCode> {
-    let rows: Vec<(Vec<u8>, Vec<u8>)> = sqlx::query_as(
-        "SELECT DISTINCT o.sender, t.input FROM explorer_operations o JOIN transactions t ON t.tx_hash=o.tx_hash",
-    )
-    .fetch_all(p)
-    .await
-    .map_err(v2::db)?;
-    let mut counts = std::collections::BTreeMap::<String, i64>::new();
-    for (sender, input) in rows {
-        if let Some(factory) = factory_of(&input, &sender) {
-            *counts.entry(factory).or_default() += 1;
-        }
-    }
-    Ok(counts
-        .into_iter()
-        .map(|(hash, n)| json!({"address":{"hash":hash},"operations_count":n.to_string()}))
-        .collect())
-}
-
-fn factory_of(input: &[u8], sender: &[u8]) -> Option<String> {
-    if input.len() < 4 {
-        return None;
-    }
-    let selector = &input[..4];
-    // handleOps((address,uint256,bytes,bytes,uint256,uint256,uint256,uint256,uint256,bytes,bytes)[],address)
-    if selector != [0x1f, 0xad, 0x94, 0x8c] && selector != [0x76, 0x5e, 0x82, 0x7f] {
-        return None;
-    }
-    let body = &input[4..];
-    let mut i = 0;
-    while i + 20 <= body.len() {
-        if body[i..i + 20] == *sender && i >= 20 {
-            let factory = &body[i - 20..i];
-            if factory.iter().any(|b| *b != 0) {
-                return Some(format!("0x{}", hex_encode(factory)));
-            }
-        }
-        i += 1;
-    }
-    None
-}
-fn hex_encode(bytes: &[u8]) -> String {
-    bytes.iter().map(|b| format!("{b:02x}")).collect()
+    crate::aa::factories(p).await
 }
 
 async fn refetch(p: &PgPool, addr: &str, id: Option<&str>) -> Result<Response, StatusCode> {

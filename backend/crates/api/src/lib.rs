@@ -3,6 +3,7 @@ use axum::{Router, extract::State, http::StatusCode, routing::get};
 use chainloom_query::Queries;
 use tower_http::trace::TraceLayer;
 
+mod aa;
 mod account;
 mod channels;
 mod compat;
