@@ -9,6 +9,7 @@ mod channels;
 mod compat;
 mod csv;
 mod extra;
+mod graphql;
 mod proxy;
 mod read;
 mod services;
