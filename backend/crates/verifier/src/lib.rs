@@ -33,6 +33,8 @@ struct Submission {
     contract: String,
     sources: BTreeMap<String, String>,
     optimizer_runs: Option<u32>,
+    compiler_version: Option<String>,
+    evm_version: Option<String>,
 }
 
 pub async fn router(pool: PgPool, compiler: String, token: String) -> anyhow::Result<Router> {
@@ -65,6 +67,7 @@ pub async fn router(pool: PgPool, compiler: String, token: String) -> anyhow::Re
     Ok(Router::new()
         .route("/health/live", get(|| async { "ok" }))
         .route("/api/v1/verify", post(verify))
+        .route("/api/v1/versions", get(versions))
         .route("/api/v1/contracts/{address}", get(lookup))
         .layer(DefaultBodyLimit::max(512 * 1024))
         .with_state(state))
@@ -82,8 +85,40 @@ async fn lookup(State(s): State<Service>, Path(a): Path<Address>) -> Result<Json
     row.map(Json).ok_or((StatusCode::NOT_FOUND, "not verified"))
 }
 
-async fn compile(path: &str, input: Vec<u8>) -> anyhow::Result<Value> {
-    let mut child = Command::new(path)
+async fn versions(State(s): State<Service>, headers: HeaderMap) -> Result<Json<Value>, Error> {
+    if headers
+        .get("authorization")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.strip_prefix("Bearer "))
+        != Some(s.token.as_str())
+    {
+        return Err((StatusCode::UNAUTHORIZED, "authorization required"));
+    }
+    let output = timeout(
+        Duration::from_secs(20),
+        Command::new(&s.compiler)
+            .arg("--list")
+            .env_clear()
+            .kill_on_drop(true)
+            .output(),
+    )
+    .await
+    .map_err(|_| (StatusCode::GATEWAY_TIMEOUT, "compiler list timeout"))?
+    .map_err(|_| (StatusCode::BAD_GATEWAY, "compiler list unavailable"))?;
+    if !output.status.success() {
+        return Err((StatusCode::BAD_GATEWAY, "compiler list unavailable"));
+    }
+    let versions: Value = serde_json::from_slice(&output.stdout)
+        .map_err(|_| (StatusCode::BAD_GATEWAY, "compiler list unavailable"))?;
+    Ok(Json(json!({"solidity": versions, "default": s.version})))
+}
+
+async fn compile(path: &str, version: Option<&str>, input: Vec<u8>) -> anyhow::Result<Value> {
+    let mut command = Command::new(path);
+    if let Some(version) = version.filter(|v| !v.is_empty()) {
+        command.args(["--compiler", version]);
+    }
+    let mut child = command
         .args(["--standard-json", "--no-import-callback"])
         .env_clear()
         .current_dir("/")
@@ -137,12 +172,20 @@ async fn verify(
         .into_iter()
         .map(|(k, v)| (k, json!({"content":v})))
         .collect();
-    let settings = json!({"optimizer":{"enabled":req.optimizer_runs.is_some(),"runs":req.optimizer_runs.unwrap_or(200)},
+    let mut settings = json!({"optimizer":{"enabled":req.optimizer_runs.is_some(),"runs":req.optimizer_runs.unwrap_or(200)},
  "outputSelection":{"*":{"*":["abi","evm.deployedBytecode.object","evm.deployedBytecode.immutableReferences"]}}});
+    if let Some(evm) = req.evm_version.as_deref().filter(|v| !v.is_empty() && *v != "default") {
+        settings["evmVersion"] = json!(evm);
+    }
     let input = json!({"language":"Solidity","sources":sources,"settings":settings});
+    let selected = req
+        .compiler_version
+        .as_deref()
+        .map(str::trim)
+        .filter(|v| !v.is_empty());
     let output = timeout(
-        Duration::from_secs(15),
-        compile(&s.compiler, input.to_string().into_bytes()),
+        Duration::from_secs(45),
+        compile(&s.compiler, selected, input.to_string().into_bytes()),
     )
     .await
     .map_err(|_| (StatusCode::GATEWAY_TIMEOUT, "compiler timeout"))?
@@ -176,7 +219,7 @@ async fn verify(
     let saved=sqlx::query("INSERT INTO contract_verifications(address,code_hash,compiler,language,settings,sources,abi,provider)
  SELECT address,code_hash,$4,'Solidity',$5,$6,$7,'solc-exact' FROM current_contract_codes
  WHERE address=$1 AND block_hash=$2 AND code_hash=$3 ON CONFLICT DO NOTHING")
- .bind(req.address.as_slice()).bind(block).bind(hash.as_slice()).bind(&s.version)
+ .bind(req.address.as_slice()).bind(block).bind(hash.as_slice()).bind(selected.unwrap_or(s.version.as_str()))
  .bind(json!({"file":req.file,"contract":req.contract,"settings":settings})).bind(sources).bind(&artifact["abi"])
  .execute(&s.pool).await.map_err(|_|DB)?;
     let current: bool = sqlx::query_scalar(

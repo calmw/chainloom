@@ -35,6 +35,11 @@ pub async fn submit(
         flattened(&address, &body)?
     };
     let topic = format!("addresses:{address:#x}");
+    let _ = bus.send(Arc::new((
+        topic.clone(),
+        "eth_bytecode_db_lookup_started".into(),
+        json!({}),
+    )));
     tokio::spawn(async move {
         let result = compile(&url, &token, payload).await;
         let payload = match result {
@@ -56,7 +61,7 @@ pub async fn submit(
 
 async fn compile(url: &str, token: &str, payload: Value) -> Result<(), String> {
     let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(20))
+        .timeout(Duration::from_secs(60))
         .redirect(reqwest::redirect::Policy::none())
         .build()
         .map_err(|_| "verifier unavailable".to_string())?;
@@ -84,7 +89,9 @@ fn flattened(address: &Address, body: &[u8]) -> Result<Value, StatusCode> {
         "file": "Contract.sol",
         "contract": name,
         "sources": {"Contract.sol": source},
-        "optimizer_runs": optimizer_runs(&req)
+        "optimizer_runs": optimizer_runs(&req),
+        "compiler_version": req["compiler_version"].as_str(),
+        "evm_version": req["evm_version"].as_str()
     }))
 }
 
@@ -95,6 +102,7 @@ async fn standard_input(
 ) -> Result<Value, StatusCode> {
     let invalid = StatusCode::UNPROCESSABLE_ENTITY;
     let mut name = "Contract".to_string();
+    let mut compiler_version = None;
     let mut sources = BTreeMap::new();
     if headers
         .get(CONTENT_TYPE)
@@ -109,6 +117,8 @@ async fn standard_input(
             let bytes = field.bytes().await.map_err(|_| invalid)?;
             if key == "contract_name" {
                 name = String::from_utf8_lossy(&bytes).into_owned();
+            } else if key == "compiler_version" {
+                compiler_version = Some(String::from_utf8_lossy(&bytes).into_owned());
             } else if key == "files" || key == "files[]" {
                 extract_sources(&bytes, &mut sources)?;
             }
@@ -128,7 +138,9 @@ async fn standard_input(
         "file": file,
         "contract": name,
         "sources": sources,
-        "optimizer_runs": null
+        "optimizer_runs": null,
+        "compiler_version": compiler_version,
+        "evm_version": null
     }))
 }
 
