@@ -41,11 +41,11 @@ curl -fsS http://127.0.0.1:8080/health/ready
 ./deploy/build-frontend.sh          # 推荐：本机 next build，再打镜像（避免 Docker OOM）
 # 或：docker compose build frontend # 可设 FRONTEND_BUILD_HEAP_MB=6144；或 PREBUILT_NEXT=1 且 frontend/.next 已构建
 docker compose up -d --no-build --force-recreate frontend
-curl -fsS http://127.0.0.1:3000/node-api/proxy/api/v2/config/backend-version -H 'x-endpoint: http://api:8080'
+curl -fsS http://127.0.0.1:3000/node-api/proxy/api/v2/config/backend-version -H 'x-endpoint: http://localhost:8080'
 curl -fsS http://127.0.0.1:8080/api/v2/main-page/blocks
 ```
 
-打开 [http://localhost:3000](http://localhost:3000)。Compose 前端默认经 `host.docker.internal` 访问宿主机 `8080`/`8081`（WebSocket + dev proxy，见 [运行配置](docs/20-运行配置.md)）。本机开发可用 `CHAIN_ID=… ./deploy/frontend-dev.sh`。
+打开 [http://localhost:3000](http://localhost:3000)。Compose 前端的 API、Stats 和 WebSocket 都走宿主机 `localhost:8080` / `localhost:8081`（见 [运行配置](docs/20-运行配置.md)）。本机开发可用 `CHAIN_ID=… ./deploy/frontend-dev.sh`。
 
 - `migrate`、`roles` 一次性任务退出码须为 `0`；失败时执行 `docker compose logs migrate`（常见：`POSTGRES_PASSWORD` 与已有 `data/postgres` 卷不一致）。
 - 仅后端：`COMPOSE_FILE=compose.yaml:deploy/services.yaml`，不要 build `frontend`。

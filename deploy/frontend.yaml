@@ -1,25 +1,27 @@
-# Next.js runs on the default Compose network (same as api, stats, postgres).
-# Browser: APP_HOST:APP_PORT (default localhost:3000), API :8080, Stats :8081.
-# Dev proxy: NEXT_PUBLIC API/Stats hosts must work in the browser (WS) and in the container (proxy).
-# Default host.docker.internal → published 8080/8081 on the host (add extra_hosts below).
+# Next.js shares the API network namespace so the browser and the dev proxy
+# both use localhost. macOS does not resolve host.docker.internal on the host,
+# so a browser WebSocket to that name never connects.
+# localhost:8080 is the API. localhost:8081 is stats-bridge → stats:8080.
+# Recreate api, frontend and stats-bridge together: :3000 is published on api.
 services:
+  api:
+    ports: ["127.0.0.1:3000:3000"]
   frontend:
-    extra_hosts:
-      - "host.docker.internal:host-gateway"
     build:
       context: ./frontend
       args:
         FRONTEND_BUILD_HEAP_MB: ${FRONTEND_BUILD_HEAP_MB:-4096}
         PREBUILT_NEXT: ${PREBUILT_NEXT:-0}
+    network_mode: service:api
     env_file: ./deploy/frontend.env
     environment:
       NEXT_PUBLIC_APP_PROTOCOL: ${APP_PROTOCOL:-http}
       NEXT_PUBLIC_APP_HOST: ${APP_HOST:-localhost}
       NEXT_PUBLIC_APP_PORT: ${APP_PORT:-3000}
       NEXT_PUBLIC_API_PROTOCOL: ${API_PROTOCOL:-http}
-      NEXT_PUBLIC_API_HOST: host.docker.internal
+      NEXT_PUBLIC_API_HOST: localhost
       NEXT_PUBLIC_API_PORT: ${API_PORT:-8080}
-      NEXT_PUBLIC_STATS_API_HOST: http://host.docker.internal:8081
+      NEXT_PUBLIC_STATS_API_HOST: http://localhost:8081
       NEXT_PUBLIC_API_WEBSOCKET_PROTOCOL: ${API_WEBSOCKET_PROTOCOL:-ws}
       NEXT_PUBLIC_NETWORK_ID: ${CHAIN_ID:?Set CHAIN_ID}
       NEXT_PUBLIC_NETWORK_RPC_URL: ${NETWORK_RPC_URL:-http://localhost:8080/api/eth-rpc}
@@ -37,7 +39,26 @@ services:
       NEXT_PUBLIC_HAS_BEACON_CHAIN: ${NEXT_PUBLIC_HAS_BEACON_CHAIN:-false}
       NEXT_PUBLIC_RE_CAPTCHA_APP_SITE_KEY: ${NEXT_PUBLIC_RE_CAPTCHA_APP_SITE_KEY:-}
       HOSTNAME: 0.0.0.0
-    ports: ["127.0.0.1:3000:3000"]
+    depends_on:
+      api: {condition: service_started}
+      stats-bridge: {condition: service_started}
+    restart: unless-stopped
+  stats-bridge:
+    image: node:22-alpine
+    network_mode: service:api
+    command:
+      - node
+      - -e
+      - |
+        const net = require('net');
+        net.createServer((client) => {
+          const upstream = net.connect(8080, 'stats');
+          const close = () => { client.destroy(); upstream.destroy(); };
+          client.pipe(upstream);
+          upstream.pipe(client);
+          client.on('error', close);
+          upstream.on('error', close);
+        }).listen(8081, '0.0.0.0');
     depends_on:
       api: {condition: service_started}
       stats: {condition: service_started}
