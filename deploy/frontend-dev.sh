@@ -17,6 +17,12 @@ fi
 if rpc_url=$(env_from_file NETWORK_RPC_URL) && [[ -n "$rpc_url" ]]; then
   env_args+=(-v "NEXT_PUBLIC_NETWORK_RPC_URL=$rpc_url")
 fi
+if api_host=$(env_from_file API_HOST) && [[ -n "$api_host" ]]; then
+  env_args+=(-v "NEXT_PUBLIC_API_HOST=$api_host")
+fi
+if api_port=$(env_from_file API_PORT) && [[ -n "$api_port" ]]; then
+  env_args+=(-v "NEXT_PUBLIC_API_PORT=$api_port")
+fi
 if stats_host=$(env_from_file STATS_API_HOST) && [[ -n "$stats_host" ]]; then
   env_args+=(-v "NEXT_PUBLIC_STATS_API_HOST=$stats_host")
 fi

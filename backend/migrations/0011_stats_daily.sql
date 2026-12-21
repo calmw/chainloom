@@ -243,9 +243,11 @@ $$;
 CREATE TRIGGER stats_verification AFTER INSERT ON contract_verifications
  FOR EACH ROW EXECUTE FUNCTION stats_on_verification();
 
-GRANT SELECT ON stats_daily TO chainloom_stats;
 DO $$
 BEGIN
+  IF EXISTS (SELECT FROM pg_roles WHERE rolname = 'chainloom_stats') THEN
+    GRANT SELECT ON stats_daily TO chainloom_stats;
+  END IF;
   IF EXISTS (SELECT FROM pg_roles WHERE rolname = 'chainloom_api') THEN
     GRANT SELECT ON stats_daily TO chainloom_api;
   END IF;

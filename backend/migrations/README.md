@@ -22,5 +22,5 @@ SQLx 按文件名前缀顺序执行本目录下的 **11** 个合并迁移（原�
 - **已有库**：执行 `0011` 时会跑一次 `rebuild_stats_daily()`（与旧 `line.sql` 等价的全表扫描，仅迁移时一次）。大批量历史回填后可再执行 `SELECT rebuild_stats_daily();`。
 - **曾用旧版 37 步迁移的库**：`_sqlx_migrations` 中记录与当前文件 **校验和不兼容**，请勿在中途库上直接替换。可选：
   1. 开发环境：备份后删 `data/postgres` 卷，重新 `migrate` + `roles`；或
-  2. 保留数据：用 `pg_dump`/`pg_restore` 迁到新库，手工清空 `_sqlx_migrations` 后按新序插入 10 条记录（仅建议 DBA 操作）。
+  2. 保留数据：用 `pg_dump`/`pg_restore` 迁到新库，手工清空 `_sqlx_migrations` 后按新序插入 11 条记录（仅建议 DBA 操作）。
 - 迁移内对 `chainloom_api` 等的 `GRANT` 均带「角色存在才执行」；完整权限以 **`deploy/grants.sql`** 为准（在 `roles` 中执行）。

@@ -41,7 +41,7 @@ docker compose up -d --no-build --pull never
 curl -fsS http://127.0.0.1:8080/health/ready
 ```
 
-确认后端正常后再**构建并重建**前端（改过 `proxy.ts` 或前端代码后必须重做；仅 `up` 不会更新旧镜像）：
+确认后端正常后再**构建前端镜像并重建容器**（修改 `frontend/` 源码、`frontend/Dockerfile`，或变更会打进镜像的 `NEXT_PUBLIC_*` 构建参数后需要 `build`；仅 `docker compose up` 不会替换旧前端镜像）：
 
 ```sh
 ./deploy/build-frontend.sh          # 推荐：本机 next build，再打镜像（避免 Docker OOM）
@@ -51,7 +51,7 @@ curl -fsS http://127.0.0.1:3000/node-api/proxy/api/v2/config/backend-version -H 
 curl -fsS http://127.0.0.1:8080/api/v2/main-page/blocks
 ```
 
-打开 [http://localhost:3000](http://localhost:3000)。也可用本机 `CHAIN_ID=… ./deploy/frontend-dev.sh` 代替镜像构建。
+打开 [http://localhost:3000](http://localhost:3000)。Compose 前端容器用默认上游 `api` / `stats:8080`（与根 `.env` 里 `API_HOST=localhost` 无关，见 [运行配置](docs/20-运行配置.md)）。本机开发可用 `CHAIN_ID=… ./deploy/frontend-dev.sh`。
 
 - `migrate`、`roles` 一次性任务退出码须为 `0`；失败时执行 `docker compose logs migrate`（常见：`POSTGRES_PASSWORD` 与已有 `data/postgres` 卷不一致）。
 - 仅后端：`COMPOSE_FILE=compose.yaml:deploy/services.yaml`，不要 build `frontend`。
@@ -129,6 +129,11 @@ docker compose run --rm --no-deps indexer replay --from 0 --to 100
 ## 开发
 
 ```sh
+./deploy/check.sh --fast    # 提交前：fmt + clippy + build（对齐 CI，无需数据库）
+./deploy/check.sh --help    # 含集成测试与 sync.py（需专用空库）
+```
+
+```sh
 cd backend
 cargo build --locked -p chainloom
 cargo fmt --all -- --check
@@ -163,7 +168,7 @@ CHAIN_ID=31337 ./deploy/frontend-dev.sh
 ```
 chainloom/
 ├── backend/    # Rust workspace、SQL 迁移、集成测试
-├── frontend/   # Blockscout Next.js（见 frontend/LICENSE）
+├── frontend/   # Blockscout Next.js @16ca2b2（`src/` 与官方一致；见 docs/文档导航）
 ├── deploy/     # Compose 片段、脚本、grants.sql
 └── docs/       # 设计、部署、对照与验收
 ```
