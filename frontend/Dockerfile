@@ -64,11 +64,16 @@ RUN set -a && \
 # Uncomment the following line in case you want to disable telemetry during the build.
 # ENV NEXT_TELEMETRY_DISABLED 1
 
-# Build app for production (Next.js+tsc; raise FRONTEND_BUILD_HEAP_MB or Docker Desktop memory if OOM/137)
+# Build app for production (Next.js+tsc; raise FRONTEND_BUILD_HEAP_MB or Docker Desktop memory if OOM/137).
+# If Docker build OOMs, run ./deploy/build-frontend.sh (host pnpm build + PREBUILT_NEXT=1).
 ARG FRONTEND_BUILD_HEAP_MB=4096
+ARG PREBUILT_NEXT=0
 ENV NODE_OPTIONS="--max-old-space-size=${FRONTEND_BUILD_HEAP_MB}"
-RUN pnpm routes:generate
-RUN pnpm run build
+RUN if [ "$PREBUILT_NEXT" = "1" ] && [ -f .next/standalone/server.js ]; then \
+      echo "Using host-built .next (PREBUILT_NEXT=1)"; \
+    else \
+      pnpm routes:generate && pnpm run build; \
+    fi
 
 # Move the browser source maps, built only with NEXT_SOURCE_MAPS_ENABLED=true, out of the app:
 # the image ships none of them, and the source-maps stage below exports them

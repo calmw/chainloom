@@ -983,10 +983,11 @@ pub async fn get(p: &PgPool, path: &str, params: &Params, csv: bool) -> Result<V
         } else if matches!(route, ["advanced-filters"]) {
             json!({"block_number":last["block_number"],"transaction_index":last["transaction_index"],"index":last["log_index"],"batch_log_index":last["batch_index"],"record_type":last["record_type"],"items_count":limit})
         } else if matches!(route, ["stats", "hot-smart-contracts"]) {
+            let hash = &last["contract_address"]["hash"];
             if param("sort") == "total_gas_used" {
-                json!({"total_gas_used":last["total_gas_used"],"contract_address_hash":last["address"]["hash"],"items_count":limit})
+                json!({"total_gas_used":last["total_gas_used"],"contract_address_hash":hash,"items_count":limit})
             } else {
-                json!({"transactions_count":last["transactions_count"],"contract_address_hash":last["address"]["hash"],"items_count":limit})
+                json!({"transactions_count":last["transactions_count"],"contract_address_hash":hash,"items_count":limit})
             }
         }
         else{json!({"offset":offset+limit,"items_count":offset+limit})}

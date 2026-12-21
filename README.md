@@ -6,7 +6,7 @@
 
 | 项 | 说明 |
 | --- | --- |
-| 数据库 | 迁移 **0010**（10 步，见 `backend/migrations/README.md`），升级后执行 `deploy/grants.sql` |
+| 数据库 | 迁移 **0011**（11 步，见 `backend/migrations/README.md`），升级后执行 `deploy/grants.sql` |
 | 官方快照 | [文档导航 · 阅读基线](docs/文档导航.md#阅读基线官方对照仓库与版本) |
 | 本机服务 | [UI :3000](http://localhost:3000) · API [:8080](http://localhost:8080) · Stats [:8081](http://localhost:8081) |
 
@@ -41,11 +41,13 @@ docker compose up -d --no-build --pull never
 curl -fsS http://127.0.0.1:8080/health/ready
 ```
 
-确认后端正常后再构建前端（`pnpm run build` 内存占用高，Docker Desktop 建议 **≥ 8 GiB** 内存，或见下）：
+确认后端正常后再**构建并重建**前端（改过 `proxy.ts` 或前端代码后必须重做；仅 `up` 不会更新旧镜像）：
 
 ```sh
-docker compose build frontend   # 可设 FRONTEND_BUILD_HEAP_MB=6144 或 8192
-docker compose up -d --no-build frontend
+./deploy/build-frontend.sh          # 推荐：本机 next build，再打镜像（避免 Docker OOM）
+# 或：docker compose build frontend # 可设 FRONTEND_BUILD_HEAP_MB=6144；或 PREBUILT_NEXT=1 且 frontend/.next 已构建
+docker compose up -d --no-build --force-recreate frontend
+curl -fsS http://127.0.0.1:3000/node-api/proxy/api/v2/config/backend-version -H 'x-endpoint: http://api:8080'
 curl -fsS http://127.0.0.1:8080/api/v2/main-page/blocks
 ```
 

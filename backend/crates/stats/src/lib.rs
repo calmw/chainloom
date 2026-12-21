@@ -5,8 +5,60 @@ use axum::{
     http::StatusCode,
     routing::get,
 };
+use std::collections::HashMap;
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
+
 use serde_json::{Value, json};
 use sqlx::PgPool;
+
+const LINE_CACHE_TTL: Duration = Duration::from_secs(120);
+static LINE_CACHE: std::sync::LazyLock<Mutex<HashMap<String, (Instant, Value)>>> =
+    std::sync::LazyLock::new(|| Mutex::new(HashMap::new()));
+
+fn line_sql(_chart_id: &str) -> &'static str {
+    include_str!("line_daily.sql")
+}
+
+fn line_cache_key(id: &str, resolution: &str, from: Option<&str>, to: Option<&str>) -> String {
+    format!(
+        "{}|{}|{}|{}",
+        id,
+        resolution,
+        from.unwrap_or(""),
+        to.unwrap_or("")
+    )
+}
+
+async fn query_line(
+    pool: &PgPool,
+    id: &str,
+    resolution: &str,
+    from: Option<&str>,
+    to: Option<&str>,
+) -> Result<Value, StatusCode> {
+    let key = line_cache_key(id, resolution, from, to);
+    {
+        let cache = LINE_CACHE.lock().map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+        if let Some((expires, value)) = cache.get(&key) {
+            if *expires > Instant::now() {
+                return Ok(value.clone());
+            }
+        }
+    }
+    let points: Value = sqlx::query_scalar(line_sql(id))
+        .bind(id)
+        .bind(resolution)
+        .bind(from)
+        .bind(to)
+        .fetch_one(pool)
+        .await
+        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+    if let Ok(mut cache) = LINE_CACHE.lock() {
+        cache.insert(key, (Instant::now() + LINE_CACHE_TTL, points.clone()));
+    }
+    Ok(points)
+}
 
 pub fn router(pool: PgPool) -> Router {
     Router::new()
@@ -136,26 +188,19 @@ async fn line(
         .flat_map(|s| s["charts"].as_array().cloned().unwrap_or_default())
         .find(|c| c["id"] == id)
         .ok_or(StatusCode::NOT_FOUND)?;
-    let points: Value = sqlx::query_scalar(include_str!("line.sql"))
-        .bind(&id)
-        .bind(&resolution)
-        .bind(range.from.as_deref())
-        .bind(range.to.as_deref())
-        .fetch_one(&pool)
-        .await
-        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+    let points = query_line(
+        &pool,
+        &id,
+        &resolution,
+        range.from.as_deref(),
+        range.to.as_deref(),
+    )
+    .await?;
     Ok(Json(json!({"chart":points,"info":info})))
 }
 async fn main_page(State(pool): State<PgPool>) -> Result<Json<Value>, StatusCode> {
     let s = snapshot(&pool).await?;
-    let daily: Value = sqlx::query_scalar(include_str!("line.sql"))
-        .bind("newTxns")
-        .bind("DAY")
-        .bind(Option::<&str>::None)
-        .bind(Option::<&str>::None)
-        .fetch_one(&pool)
-        .await
-        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+    let daily = query_line(&pool, "newTxns", "DAY", None, None).await?;
     Ok(Json(json!({
         "average_block_time": counter("average_block_time","Average block time",s["average_block_time"].as_str().unwrap_or("0").into(),Some("s"),"Latest 100 blocks"),
         "total_addresses": counter("total_addresses","Total addresses",s["total_addresses"].as_str().unwrap_or("0").into(),None,"Observed addresses"),
