@@ -57,7 +57,16 @@ fn tx_type_filter(raw: &str) -> bool {
             )
         })
 }
+static HOME_STATS: std::sync::LazyLock<crate::cache::Managed<(), V>> =
+    std::sync::LazyLock::new(|| {
+        crate::cache::Managed::new("home", "HOME", 4, 2, |_, v: &V| 64 + v.to_string().len())
+    });
+
 pub async fn stats(p: &PgPool) -> Result<V, StatusCode> {
+    HOME_STATS.load((), load_stats(p)).await.map_err(|e| *e)
+}
+
+async fn load_stats(p: &PgPool) -> Result<V, StatusCode> {
     let mut body: V = sqlx::query_scalar(include_str!("sql/stats.sql"))
         .fetch_one(p)
         .await
@@ -518,7 +527,7 @@ pub async fn get(p: &PgPool, path: &str, params: &Params, csv: bool) -> Result<V
         }
         ["transactions", "stats"] => {
             return one!(
-                "SELECT jsonb_build_object('transactions_count_24h',count(*)::text,'transaction_fees_sum_24h',sum(fee)::text,'transaction_fees_avg_24h',avg(fee)::text,'pending_transactions_count',(SELECT count(*)::text FROM explorer_pending)) FROM (SELECT r.gas_used*coalesce(r.effective_gas_price,t.gas_price) fee FROM blocks b JOIN receipts r ON r.block_hash=b.hash JOIN canonical_transactions c USING(block_hash,tx_index) JOIN transactions t USING(tx_hash) WHERE b.canonical AND b.timestamp>now()-interval '24 hours') fee_rows"
+                "SELECT jsonb_build_object('transactions_count_24h',tx_n::text,'transaction_fees_sum_24h',CASE WHEN tx_n=0 THEN NULL ELSE fee::text END,'transaction_fees_avg_24h',CASE WHEN fee_n=0 THEN NULL ELSE (fee/fee_n)::text END,'pending_transactions_count',(SELECT count(*)::text FROM explorer_pending)) FROM chain_fees_24h()"
             );
         }
         ["search"] | ["search", "quick"] | ["search", "check-redirect"] => {
@@ -1027,6 +1036,7 @@ static VERSIONS: std::sync::LazyLock<crate::cache::Managed<(), Vec<String>>> =
 
 pub async fn report_cache() {
     VERSIONS.report().await;
+    HOME_STATS.report().await;
 }
 
 async fn compiler_versions() -> Vec<String> {

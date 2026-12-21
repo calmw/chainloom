@@ -1,9 +1,6 @@
 WITH recent AS (SELECT height,timestamp FROM blocks WHERE canonical ORDER BY height DESC LIMIT 101),
  fees AS (
-  SELECT coalesce(sum(r.gas_used*coalesce(r.effective_gas_price,t.gas_price)),0) fee, count(*) n
-  FROM blocks b JOIN receipts r ON r.block_hash=b.hash
-  JOIN canonical_transactions c USING(block_hash,tx_index) JOIN transactions t USING(tx_hash)
-  WHERE b.canonical AND b.timestamp>now()-interval '24 hours'
+  SELECT fee, tx_n AS n, fee_n FROM chain_fees_24h()
  )
 SELECT jsonb_build_object(
  'total_blocks',coalesce((SELECT sum(blocks) FROM canonical_days),0)::text,
@@ -14,7 +11,7 @@ SELECT jsonb_build_object(
  'yesterday_transactions',coalesce((SELECT transactions FROM canonical_days WHERE day=(now() AT TIME ZONE 'UTC')::date-1),0)::text,
  'pending',(SELECT count(*)::text FROM pending_payload CROSS JOIN LATERAL jsonb_array_elements(items) WHERE observed_at>now()-interval '30 seconds'),
  'fees_24h',(SELECT fee::text FROM fees),
- 'avg_fee_24h',(SELECT CASE WHEN n=0 THEN '0' ELSE (fee/n)::text END FROM fees),
+ 'avg_fee_24h',(SELECT CASE WHEN fee_n=0 THEN '0' ELSE (fee/fee_n)::text END FROM fees),
  'contracts',(SELECT count(*)::text FROM current_contract_codes),
  'verified',(SELECT count(*)::text FROM current_verifications),
  'new_contracts_24h',(SELECT count(*)::text FROM current_contract_codes c JOIN blocks b ON b.hash=c.block_hash WHERE b.timestamp>now()-interval '24 hours'),

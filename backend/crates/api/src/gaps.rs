@@ -71,7 +71,23 @@ pub async fn gas_price_oracle(State(q): State<Option<Queries>>) -> Result<Json<V
     Ok(Json(gas_prices(pool.0.pool()).await?))
 }
 
+static GAS_PRICES: std::sync::LazyLock<crate::cache::Managed<(), V>> =
+    std::sync::LazyLock::new(|| {
+        crate::cache::Managed::new("gas", "GAS", 1, 2, |_, v: &V| 64 + v.to_string().len())
+    });
+
+pub async fn report_cache() {
+    GAS_PRICES.report().await;
+}
+
 pub async fn gas_prices(p: &PgPool) -> Result<V, StatusCode> {
+    GAS_PRICES
+        .load((), load_gas_prices(p))
+        .await
+        .map_err(|e| *e)
+}
+
+async fn load_gas_prices(p: &PgPool) -> Result<V, StatusCode> {
     let row: Option<(Option<f64>, Option<f64>, Option<f64>)> = sqlx::query_as(
         "SELECT percentile_cont(0.35) WITHIN GROUP (ORDER BY price), percentile_cont(0.6) WITHIN GROUP (ORDER BY price), percentile_cont(0.9) WITHIN GROUP (ORDER BY price) FROM (SELECT coalesce(r.effective_gas_price,t.gas_price)::float8/1e9 price FROM blocks b JOIN canonical_transactions c ON c.block_hash=b.hash JOIN transactions t USING(tx_hash) JOIN receipts r ON r.block_hash=c.block_hash AND r.tx_index=c.tx_index WHERE b.canonical AND coalesce(r.effective_gas_price,t.gas_price) IS NOT NULL ORDER BY b.height DESC, c.tx_index DESC LIMIT 200) s",
     )

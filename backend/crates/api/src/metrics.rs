@@ -113,7 +113,8 @@ pub async fn export(request: Request) -> Response {
     tokio::join!(
         crate::state_changes::report_cache(),
         crate::proxy::report_cache(),
-        crate::v2::report_cache()
+        crate::v2::report_cache(),
+        crate::gaps::report_cache()
     );
     let body = HANDLE
         .get()

@@ -36,10 +36,12 @@ impl<V: Clone, E> Clone for Skip<V, E> {
     }
 }
 
-const MODULES: [(&str, u64, u64); 3] = [
+const MODULES: [(&str, u64, u64); 5] = [
     ("STATE_CHANGES", 128, 30),
     ("PROXY", 32, 60),
     ("COMPILER", 1, 3600),
+    ("HOME", 4, 2),
+    ("GAS", 1, 2),
 ];
 fn scaled(request: u64, sum: u64, total: u64) -> u64 {
     if sum <= total {

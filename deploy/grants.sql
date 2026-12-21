@@ -42,6 +42,7 @@ GRANT SELECT ON native_market_history TO chainloom_worker;
 GRANT INSERT ON call_traces TO chainloom_worker;
 GRANT SELECT(block_hash) ON call_traces TO chainloom_indexer;
 GRANT SELECT ON canonical_days,stats_daily,explorer_counts TO chainloom_api,chainloom_stats;
+GRANT EXECUTE ON FUNCTION chain_fees_24h() TO chainloom_api,chainloom_stats;
 GRANT SELECT(observed_at) ON pending_payload TO chainloom_api;
 GRANT EXECUTE ON FUNCTION record_quote(bigint,float8,float8) TO chainloom_worker;
 GRANT EXECUTE ON FUNCTION record_market(bigint,float8,float8,numeric,numeric,numeric,text,numeric,text,boolean) TO chainloom_worker;
