@@ -32,7 +32,7 @@ if [ -f .env ]; then
   else
     echo "已有 .env：模板中的变量键均已存在，未作修改。"
   fi
-  echo '请确认 .env 中的 RPC_URL、NETWORK_RPC_URL、CHAIN_ID、GENESIS_HASH 和 START_HEIGHT'
+  echo '请确认 .env 中的 RPC、链身份（CHAIN_ID / GENESIS_HASH / START_HEIGHT）与本地节点一致'
   exit 0
 fi
 
@@ -42,4 +42,4 @@ set -C
     fill_secret_line "$line"
   done < .env.example
 } > .env || exit 1
-echo '请填写 .env 中的 RPC_URL、NETWORK_RPC_URL、CHAIN_ID、GENESIS_HASH 和 START_HEIGHT'
+echo '已从 .env.example 生成 .env；若节点或链 ID 与模板不同，请改 RPC_URL 与链身份相关变量'

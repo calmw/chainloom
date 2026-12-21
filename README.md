@@ -20,17 +20,11 @@
 ./deploy/init-env.sh
 ```
 
-首次运行生成 `.env`；已有文件时对照 [.env.example](.env.example) **只补齐新键**。在 `.env` 中至少设置：
+[.env.example](.env.example) 已写入**本仓库本地开发**默认值（链 ID `100000`、RPC `:8575`、索引开关等）。`./deploy/init-env.sh` 在无 `.env` 时从模板复制；已有 `.env` 时**只补齐新键**。亦可 `cp .env.example .env`。
 
-| 变量 | 说明 |
-| --- | --- |
-| `RPC_URL` | 节点地址（例：`http://host.docker.internal:8545`） |
-| `NETWORK_RPC_URL` | 浏览器 JSON-RPC，默认 `http://localhost:8080/api/eth-rpc` |
-| `CHAIN_ID` | 十进制链 ID（Anvil 常用 `31337`） |
-| `GENESIS_HASH` | 创世块完整 `0x` 哈希 |
-| `START_HEIGHT` | 回填起点；`0` 为全历史，公链试用建议从近期高度开始 |
+若你的节点或链与模板不同，请改 `RPC_URL` / `READ_RPC_URL` / `WORKER_RPC_URL`、`CHAIN_ID`、`GENESIS_HASH`、`START_HEIGHT` 等（说明见 [运行配置](docs/20-运行配置.md)）。
 
-> 首次初始化会锁定链身份与 `START_HEIGHT`。换链请使用新数据库或新的 Compose 项目名。其余变量见 [运行配置](docs/20-运行配置.md)。
+> 首次 migrate 会锁定链身份与 `START_HEIGHT`。换链请新库或新 Compose 项目名。模板中的数据库密码仅供本地；**勿将同一组密钥用于公网环境**。
 
 ```sh
 export COMPOSE_FILE=compose.yaml:deploy/services.yaml:deploy/frontend.yaml
@@ -51,7 +45,7 @@ curl -fsS http://127.0.0.1:3000/node-api/proxy/api/v2/config/backend-version -H 
 curl -fsS http://127.0.0.1:8080/api/v2/main-page/blocks
 ```
 
-打开 [http://localhost:3000](http://localhost:3000)。Compose 前端容器用默认上游 `api` / `stats:8080`（与根 `.env` 里 `API_HOST=localhost` 无关，见 [运行配置](docs/20-运行配置.md)）。本机开发可用 `CHAIN_ID=… ./deploy/frontend-dev.sh`。
+打开 [http://localhost:3000](http://localhost:3000)。Compose 前端默认经 `host.docker.internal` 访问宿主机 `8080`/`8081`（WebSocket + dev proxy，见 [运行配置](docs/20-运行配置.md)）。本机开发可用 `CHAIN_ID=… ./deploy/frontend-dev.sh`。
 
 - `migrate`、`roles` 一次性任务退出码须为 `0`；失败时执行 `docker compose logs migrate`（常见：`POSTGRES_PASSWORD` 与已有 `data/postgres` 卷不一致）。
 - 仅后端：`COMPOSE_FILE=compose.yaml:deploy/services.yaml`，不要 build `frontend`。

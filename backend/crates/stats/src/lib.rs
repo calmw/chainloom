@@ -16,10 +16,6 @@ const LINE_CACHE_TTL: Duration = Duration::from_secs(120);
 static LINE_CACHE: std::sync::LazyLock<Mutex<HashMap<String, (Instant, Value)>>> =
     std::sync::LazyLock::new(|| Mutex::new(HashMap::new()));
 
-fn line_sql(_chart_id: &str) -> &'static str {
-    include_str!("line_daily.sql")
-}
-
 fn line_cache_key(id: &str, resolution: &str, from: Option<&str>, to: Option<&str>) -> String {
     format!(
         "{}|{}|{}|{}",
@@ -48,7 +44,7 @@ async fn query_line(
             return Ok(value.clone());
         }
     }
-    let points: Value = sqlx::query_scalar(line_sql(id))
+    let points: Value = sqlx::query_scalar(include_str!("line_daily.sql"))
         .bind(id)
         .bind(resolution)
         .bind(from)

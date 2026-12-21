@@ -24,6 +24,25 @@ pub fn db(e: sqlx::Error) -> StatusCode {
 pub fn bytes(s: &str, n: usize) -> Result<Vec<u8>, StatusCode> {
     hex::decode(s).ok().filter(|b| b.len() == n).ok_or(INVALID)
 }
+/// Blockscout tx interpretation expects ether-decimal strings for `currency` variables, not wei.
+fn wei_json_to_eth_decimal(wei: &V) -> String {
+    let raw = wei.as_str().unwrap_or("0").trim();
+    let Ok(mut amount) = raw.parse::<U256>() else {
+        return "0".into();
+    };
+    let scale = U256::from(10u128.pow(18));
+    let whole = amount / scale;
+    amount %= scale;
+    if amount.is_zero() {
+        return whole.to_string();
+    }
+    let mut frac = format!("{:018}", amount);
+    while frac.ends_with('0') {
+        frac.pop();
+    }
+    format!("{whole}.{frac}")
+}
+
 fn tx_type_filter(raw: &str) -> bool {
     raw.is_empty()
         || raw.split(',').all(|kind| {
@@ -663,7 +682,7 @@ pub async fn get(p: &PgPool, path: &str, params: &Params, csv: bool) -> Result<V
                 summaries.push(json!({
                     "summary_template":"Transfer {amount} from {sender} to {receiver}",
                     "summary_template_variables":{
-                        "amount":{"type":"currency","value":tx["value"]},
+                        "amount":{"type":"currency","value":wei_json_to_eth_decimal(&tx["value"])},
                         "sender":{"type":"address","value":tx["from"]},
                         "receiver":{"type":"address","value":tx["to"]}
                     }
@@ -1180,4 +1199,22 @@ async fn method_names(p: &PgPool) -> Result<HashMap<String, String>, StatusCode>
         }
     }
     Ok(names)
+}
+
+#[cfg(test)]
+mod summary_tests {
+    use super::{V, wei_json_to_eth_decimal};
+
+    #[test]
+    fn wei_json_to_eth_decimal_formats_interpretation_amount() {
+        assert_eq!(
+            wei_json_to_eth_decimal(&V::String("1000000000000000".into())),
+            "0.001"
+        );
+        assert_eq!(wei_json_to_eth_decimal(&V::String("0".into())), "0");
+        assert_eq!(
+            wei_json_to_eth_decimal(&V::String("1500000000000000000".into())),
+            "1.5"
+        );
+    }
 }
