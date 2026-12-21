@@ -31,7 +31,8 @@ def check(address, tx, sql):
                 assert get(group+suffix) is not None
             except Exception as e:
                 raise AssertionError(group+suffix) from e
-    assert get("transactions/"+tx+"/raw-trace")[0]["calls"][0]["value"]=="0x2"
+    raw_trace = get("transactions/"+tx+"/raw-trace")
+    assert any(item.get("action", {}).get("value") == "0x2" for item in raw_trace)
     assert get("transactions/"+tx+"/logs")["items"][0]["decoded"]["parameters"][2]["value"]=="0"
     assert float(get("stats/charts/market")["chart_data"][0]["closing_price"])==12.5
     sql("""INSERT INTO logs(block_hash,tx_index,log_index,emitter,topic0,topic1,topic2,topic3,data)
@@ -101,7 +102,8 @@ def check(address, tx, sql):
         nxt=filters["next_page_params"]
         nxt_page=get("advanced-filters?limit=1&block_number=%s&transaction_index=%s&index=%s&batch_log_index=%s&record_type=%s"%(nxt["block_number"],nxt["transaction_index"],nxt["index"],nxt["batch_log_index"],nxt["record_type"]))
         assert nxt_page["items"]==[] or nxt_page["items"][0] != filters["items"][0]
-    assert get("advanced-filters/methods")["items"]
+    methods = get("advanced-filters/methods")
+    assert isinstance(methods, list) and methods and methods[0]["method_id"]
     assert isinstance(get("advanced-filters")["items"], list)
     assert isinstance(get("stats/hot-smart-contracts?scale=1d")["items"], list)
     assert get("addresses/"+address+"/nft/collections")["items"] is not None
@@ -133,7 +135,8 @@ def check(address, tx, sql):
     assert json.load(urlopen(api+"/api?module=account&action=balance&address="+address))["result"] == "115"
     assert get("config/public-metrics")["update_period_hours"]==24
     assert get("config/db-background-migrations")["migrations"]==[]
-    assert get("key")["message"]=="OK"
+    with urlopen(Request(api+"/api/v2/key", b"{}", {"Content-Type":"application/json"})) as res:
+        assert json.load(res)["message"]=="OK"
     assert get("optimism/batches")["items"]==[]
     assert get("proxy/account-abstraction/status")["enabled"]
     validators=get("validators/stability")["items"]

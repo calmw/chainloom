@@ -1,5 +1,7 @@
 # 同步回归测试
 
+推送前用仓库根目录的 `./deploy/pre-push.sh`（无参数，自动拉起测试库）。按场景复查用 `./deploy/check.sh --help`。
+
 使用空的 PostgreSQL 17 测试库，设置 DATABASE_URL，进入 backend/ 运行：
 
 ```sh

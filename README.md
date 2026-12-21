@@ -6,7 +6,7 @@
 
 | 项 | 说明 |
 | --- | --- |
-| 数据库 | 迁移 **0011**（11 步，见 `backend/migrations/README.md`），升级后执行 `deploy/grants.sql` |
+| 数据库 | 迁移 **0013**（13 步，见 `backend/migrations/README.md`），升级后执行 `deploy/grants.sql` |
 | 官方快照 | [文档导航 · 阅读基线](docs/文档导航.md#阅读基线官方对照仓库与版本) |
 | 本机服务 | [UI :3000](http://localhost:3000) · API [:8080](http://localhost:8080) · Stats [:8081](http://localhost:8081) |
 
@@ -123,8 +123,9 @@ docker compose run --rm --no-deps indexer replay --from 0 --to 100
 ## 开发
 
 ```sh
-./deploy/check.sh --fast    # 提交前：fmt + clippy + build（对齐 CI，无需数据库）
-./deploy/check.sh --help    # 含集成测试与 sync.py（需专用空库）
+./deploy/pre-push.sh          # 推送前：无参数，对齐 CI（含 cargo test 与 sync.py）
+./deploy/check.sh --help      # 按场景测试：unit / integration / frontend 等
+./deploy/check.sh unit        # 只跑 workspace 单元测试
 ```
 
 ```sh

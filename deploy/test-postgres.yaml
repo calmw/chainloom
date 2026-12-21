@@ -8,5 +8,10 @@ services:
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set test password}
     ports: ["127.0.0.1:${CHAINLOOM_PG_PORT:-55467}:5432"]
     volumes: ["test_pg:/var/lib/postgresql/data"]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U chainloom -d postgres"]
+      interval: 2s
+      timeout: 5s
+      retries: 20
 volumes:
   test_pg:

@@ -1,182 +1,216 @@
 #!/usr/bin/env bash
-# 本地检查：默认对齐 .github/workflows/backend.yml 的 Rust test job。
+# 多场景测试入口。推送前请用无参数的 ./deploy/pre-push.sh。
 set -euo pipefail
 
-ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-BACKEND="$ROOT/backend"
+# shellcheck source=deploy/check-lib.sh
+source "$(cd "$(dirname "$0")" && pwd)/check-lib.sh"
 
-RED='\033[0;31m'
-GREEN='\033[0;32m'
-YELLOW='\033[1;33m'
-NC='\033[0m'
-
-FAST=0
-SKIP_INTEGRATION=0
-SKIP_UNIT=0
-FIX_FMT=0
-QUIET=0
+NEED_FMT=0
+NEED_CLIPPY=0
+NEED_UNIT=0
+NEED_STORE=0
+NEED_BUILD=0
+NEED_MIGRATE=0
+NEED_FRESHNESS=0
+NEED_SYNC=0
+NEED_FRONTEND=0
+NEED_LOCAL_EVM=0
+KEEP_DB=0
+SCENARIOS=()
 
 usage() {
   cat <<'EOF'
-用法: ./deploy/check.sh [选项]
+用法: ./deploy/check.sh <场景> [场景...] [选项]
 
-检查项（默认全开；与 GitHub Actions「Rust backend / test」一致）:
+推送前请直接跑: ./deploy/pre-push.sh
 
-  1. cargo fmt --check     Rust 代码格式（失败时可用 --fix-fmt）
-  2. cargo clippy          静态分析，warnings 视为错误
-  3. cargo test            workspace 单元/集成测试（需 PostgreSQL）
-  4. cargo test --ignored  chainloom-store 约束测试（同上）
-  5. cargo build           编译 chainloom 二进制（sync 依赖 target/debug/chainloom）
-  6. chainloom migrate     将测试库 schema 升到最新迁移
-  7. freshness.sql         余额/代币/合约「来源块」投影是否正确（事务内回滚）
-  8. sync.py               端到端：模拟节点 + indexer/worker/api + review_fixes.sql
-
-未包含（需另跑）: 前端 lint/Playwright、local_evm.py、shared_csv.py、
-deploy/grants.sql 权限演练、Prometheus 规则校验。见 docs/26 与 backend/tests/README.md。
+场景（可组合，按依赖顺序执行）:
+  fmt            cargo fmt --check
+  clippy         cargo clippy，warnings 视为错误
+  unit           cargo test --workspace（不需要数据库）
+  store          chainloom-store 忽略测试（需要 PostgreSQL 17）
+  build          编译 chainloom
+  freshness      migrate 后跑 tests/freshness.sql
+  sync           migrate 后跑 tests/sync.py（要求空库）
+  integration    freshness + sync
+  rust           fmt + clippy + unit + store + build
+  ci             对齐 GitHub Actions backend.yml
+  fast           fmt + clippy + build（跳过测试）
+  frontend       前端 eslint + tsc
+  local-evm      tests/local_evm.py（需 Anvil 与 SOLC_PATH）
+  all            ci + frontend
 
 选项:
-  --fast              仅 1–2 和 5（提交前最快，不需要数据库）
-  --no-unit           跳过 3–4
-  --no-integration    跳过 6–8（仍会 migrate 吗：否，与集成一并跳过）
-  --fix-fmt           执行 cargo fmt 后再做其余检查
-  -q, --quiet         减少横幅输出
-  -h, --help          显示本说明
+  --fix-fmt      先执行 cargo fmt，再做其余检查
+  --keep-db      自动拉起的测试库不重建（仅在未设置 DATABASE_URL 时有效）
+  -q, --quiet    减少横幅输出
+  -h, --help     显示本说明
 
-环境:
-  DATABASE_URL        默认 postgres://postgres:test@127.0.0.1:5432/postgres
-                      跑 3–8 时请用**专用空库**（sync 要求 chain_state 无行）；勿用业务库。
+兼容旧参数:
+  --fast              等同场景 fast
+  --no-unit           从默认/ci 中去掉 unit 与 store
+  --no-integration    从默认/ci 中去掉 freshness 与 sync
+
+数据库:
+  未设置 DATABASE_URL 时，脚本会启动 deploy/test-postgres.yaml，
+  并重建空库 chainloom_check（默认端口 55467，可用 CHAINLOOM_TEST_PG_PORT 改）。
+  若自行提供 DATABASE_URL，请使用专用空库，勿指向业务库。
 
 示例:
-  ./deploy/check.sh --fast
-  createdb chainloom_ci && DATABASE_URL=postgres://localhost/chainloom_ci ./deploy/check.sh
+  ./deploy/check.sh unit
+  ./deploy/check.sh fmt clippy unit
+  ./deploy/check.sh integration
+  ./deploy/check.sh ci
+  DATABASE_URL=postgres://localhost/chainloom_ci ./deploy/check.sh sync
 EOF
 }
 
+add_scenario() {
+  local name="$1"
+  case "$name" in
+    fmt) NEED_FMT=1 ;;
+    clippy) NEED_CLIPPY=1 ;;
+    unit) NEED_UNIT=1 ;;
+    store) NEED_STORE=1 ;;
+    build) NEED_BUILD=1 ;;
+    freshness)
+      NEED_BUILD=1
+      NEED_MIGRATE=1
+      NEED_FRESHNESS=1
+      ;;
+    sync)
+      NEED_BUILD=1
+      NEED_MIGRATE=1
+      NEED_SYNC=1
+      ;;
+    integration)
+      add_scenario freshness
+      add_scenario sync
+      ;;
+    rust)
+      add_scenario fmt
+      add_scenario clippy
+      add_scenario unit
+      add_scenario store
+      add_scenario build
+      ;;
+    ci)
+      add_scenario rust
+      add_scenario freshness
+      add_scenario sync
+      ;;
+    fast)
+      add_scenario fmt
+      add_scenario clippy
+      add_scenario build
+      ;;
+    frontend) NEED_FRONTEND=1 ;;
+    local-evm)
+      NEED_BUILD=1
+      NEED_MIGRATE=1
+      NEED_LOCAL_EVM=1
+      ;;
+    all)
+      add_scenario ci
+      add_scenario frontend
+      ;;
+    *)
+      echo "未知场景: $name" >&2
+      usage >&2
+      exit 2
+      ;;
+  esac
+}
+
+SKIP_UNIT=0
+SKIP_INTEGRATION=0
+LEGACY_DEFAULT=0
+
 while [[ $# -gt 0 ]]; do
   case "$1" in
-    --fast) FAST=1 ;;
+    --fast) add_scenario fast ;;
     --no-unit) SKIP_UNIT=1 ;;
     --no-integration) SKIP_INTEGRATION=1 ;;
     --fix-fmt) FIX_FMT=1 ;;
+    --keep-db) KEEP_DB=1 ;;
     -q | --quiet) QUIET=1 ;;
     -h | --help)
       usage
       exit 0
       ;;
-    *)
+    --*)
       echo "未知参数: $1" >&2
       usage >&2
       exit 2
+      ;;
+    *)
+      SCENARIOS+=("$1")
+      add_scenario "$1"
       ;;
   esac
   shift
 done
 
-if [[ "$FAST" -eq 1 ]]; then
-  SKIP_UNIT=1
-  SKIP_INTEGRATION=1
+if [[ ${#SCENARIOS[@]} -eq 0 && "$NEED_FMT$NEED_CLIPPY$NEED_UNIT$NEED_STORE$NEED_BUILD$NEED_MIGRATE$NEED_FRESHNESS$NEED_SYNC$NEED_FRONTEND$NEED_LOCAL_EVM" == "0000000000" ]]; then
+  # 无场景时保持旧默认：跑完整 CI 套件，便于 ./deploy/check.sh 继续可用。
+  LEGACY_DEFAULT=1
+  add_scenario ci
 fi
 
-export DATABASE_URL="${DATABASE_URL:-postgres://postgres:test@127.0.0.1:5432/postgres}"
+if [[ "$SKIP_UNIT" -eq 1 ]]; then
+  NEED_UNIT=0
+  NEED_STORE=0
+fi
+if [[ "$SKIP_INTEGRATION" -eq 1 ]]; then
+  NEED_MIGRATE=0
+  NEED_FRESHNESS=0
+  NEED_SYNC=0
+fi
 
-STEP_START=0
-step_begin() {
-  STEP_START=$(date +%s)
-  if [[ "$QUIET" -eq 0 ]]; then
-    echo ""
-    echo -e "${YELLOW}==>${NC} $1"
-  fi
-}
-
-step_ok() {
-  if [[ "$QUIET" -eq 0 ]]; then
-    local elapsed=$(( $(date +%s) - STEP_START ))
-    echo -e "${GREEN}OK${NC} ($elapsed s) $1"
-  fi
-}
-
-run_backend() {
-  (cd "$BACKEND" && "$@")
-}
-
-step() {
-  local name="$1"
-  shift
-  step_begin "$name"
-  run_backend "$@"
-  step_ok "$name"
-}
-
-ensure_rust_tools() {
-  if ! command -v cargo >/dev/null; then
-    echo -e "${RED}未找到 cargo，请先安装 Rust toolchain。${NC}" >&2
-    exit 1
-  fi
-  if command -v rustup >/dev/null; then
-    rustup component add rustfmt clippy >/dev/null 2>&1 || true
-  fi
-}
-
-pg_ready() {
-  command -v psql >/dev/null || return 1
-  psql "$DATABASE_URL" -c 'SELECT 1' >/dev/null 2>&1
-}
-
-require_pg() {
-  if ! pg_ready; then
-    echo -e "${RED}无法连接 DATABASE_URL=${DATABASE_URL}${NC}" >&2
-    echo "提交前可只跑: ./deploy/check.sh --fast" >&2
-    exit 1
-  fi
-}
-
-assert_sync_db_empty() {
-  local n
-  n="$(psql "$DATABASE_URL" -XAtc 'SELECT count(*) FROM chain_state' 2>/dev/null || echo "err")"
-  if [[ "$n" == "err" ]]; then
-    echo -e "${RED}无法查询 chain_state，请先 migrate 或检查 DATABASE_URL。${NC}" >&2
-    exit 1
-  fi
-  if [[ "$n" != "0" ]]; then
-    echo -e "${RED}sync.py 要求 chain_state 为空（当前 ${n} 行）。请换专用测试库或 drop 后重建。${NC}" >&2
-    exit 1
-  fi
+needs_db() {
+  [[ "$NEED_STORE" -eq 1 || "$NEED_MIGRATE" -eq 1 || "$NEED_FRESHNESS" -eq 1 || "$NEED_SYNC" -eq 1 || "$NEED_LOCAL_EVM" -eq 1 ]]
 }
 
 main() {
-  ensure_rust_tools
-
-  if [[ "$FIX_FMT" -eq 1 ]]; then
-    step "cargo fmt --all" cargo fmt --all
-  else
-    step "cargo fmt --check" cargo fmt --all -- --check
+  if [[ "$QUIET" -eq 0 ]]; then
+    if [[ "$LEGACY_DEFAULT" -eq 1 ]]; then
+      echo "未指定场景，按 ci 执行。推送前也可用 ./deploy/pre-push.sh"
+    else
+      echo "测试场景: ${SCENARIOS[*]:-legacy flags}"
+    fi
   fi
 
-  step "cargo clippy (-D warnings)" \
-    cargo clippy --locked --workspace --all-targets -- -D warnings
+  [[ "$NEED_FMT" -eq 1 ]] && run_fmt
+  [[ "$NEED_CLIPPY" -eq 1 ]] && run_clippy
+  [[ "$NEED_UNIT" -eq 1 ]] && run_unit
 
-  if [[ "$SKIP_UNIT" -eq 0 ]]; then
-    require_pg
-    step "cargo test --workspace" cargo test --locked --workspace
-    step "cargo test chainloom-store --ignored" \
-      cargo test --locked -p chainloom-store -- --ignored
+  if needs_db; then
+    if [[ -n "${DATABASE_URL:-}" ]]; then
+      prepare_scenario_db
+    else
+      start_test_postgres
+      if [[ "$KEEP_DB" -eq 1 ]] && psql "$(admin_url)" -XAtc "SELECT 1 FROM pg_database WHERE datname='${TEST_DB_NAME}'" | grep -q 1; then
+        export DATABASE_URL="postgres://${TEST_PG_USER}:${TEST_PG_PASSWORD}@127.0.0.1:${TEST_PG_PORT}/${TEST_DB_NAME}"
+        OWNED_TEST_DB=1
+      else
+        recreate_owned_db
+      fi
+    fi
   fi
 
-  step "cargo build -p chainloom" cargo build --locked -p chainloom
+  [[ "$NEED_STORE" -eq 1 ]] && run_store
 
-  if [[ "$SKIP_INTEGRATION" -eq 0 ]]; then
-    require_pg
-    step "chainloom migrate" ./target/debug/chainloom migrate
-
-    step_begin "psql tests/freshness.sql"
-    psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f "$BACKEND/tests/freshness.sql"
-    step_ok "psql tests/freshness.sql"
-
-    assert_sync_db_empty
-    step_begin "python3 tests/sync.py"
-    (cd "$BACKEND" && python3 tests/sync.py)
-    step_ok "python3 tests/sync.py"
+  # store 测试会 migrate；sync 仍要求 chain_state 为空。自建库时在集成前再清一次。
+  if [[ "$OWNED_TEST_DB" -eq 1 && "$NEED_STORE" -eq 1 && ( "$NEED_SYNC" -eq 1 || "$NEED_LOCAL_EVM" -eq 1 ) && "$KEEP_DB" -eq 0 ]]; then
+    recreate_owned_db
   fi
+
+  [[ "$NEED_BUILD" -eq 1 ]] && run_build
+  [[ "$NEED_MIGRATE" -eq 1 ]] && run_migrate
+  [[ "$NEED_FRESHNESS" -eq 1 ]] && run_freshness
+  [[ "$NEED_SYNC" -eq 1 ]] && run_sync
+  [[ "$NEED_LOCAL_EVM" -eq 1 ]] && run_local_evm
+  [[ "$NEED_FRONTEND" -eq 1 ]] && run_frontend
 
   if [[ "$QUIET" -eq 0 ]]; then
     echo ""
@@ -184,4 +218,4 @@ main() {
   fi
 }
 
-main "$@"
+main

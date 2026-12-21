@@ -104,16 +104,16 @@ fn hit(key: &str, limit: u32, window: Duration) -> bool {
     true
 }
 
-pub async fn limit(
-    ConnectInfo(addr): ConnectInfo<SocketAddr>,
-    request: axum::extract::Request,
-    next: axum::middleware::Next,
-) -> Response {
+pub async fn limit(request: axum::extract::Request, next: axum::middleware::Next) -> Response {
     if rate_disabled() || request.uri().path() == "/api/v2/key" {
         return next.run(request).await;
     }
+    let addr = request
+        .extensions()
+        .get::<ConnectInfo<SocketAddr>>()
+        .map(|ConnectInfo(addr)| *addr);
     let headers = request.headers().clone();
-    let ip = client_ip(&headers, Some(addr));
+    let ip = client_ip(&headers, addr);
     let token = headers
         .get("x-api-v2-temp-token")
         .and_then(|v| v.to_str().ok())
