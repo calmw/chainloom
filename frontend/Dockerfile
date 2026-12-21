@@ -64,8 +64,9 @@ RUN set -a && \
 # Uncomment the following line in case you want to disable telemetry during the build.
 # ENV NEXT_TELEMETRY_DISABLED 1
 
-# Build app for production
-ENV NODE_OPTIONS="--max-old-space-size=8192"
+# Build app for production (Next.js+tsc; raise FRONTEND_BUILD_HEAP_MB or Docker Desktop memory if OOM/137)
+ARG FRONTEND_BUILD_HEAP_MB=4096
+ENV NODE_OPTIONS="--max-old-space-size=${FRONTEND_BUILD_HEAP_MB}"
 RUN pnpm routes:generate
 RUN pnpm run build
 

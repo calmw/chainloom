@@ -1,3 +1,116 @@
+-- Merged: 0031_state_versions.sql 0032_balance_requests.sql 0033_csv_exports.sql 0034_standard_gaps.sql
+
+-- >>> 0031_state_versions.sql
+-- Separate counters per source avoid lock inversion across worker types, shared by all API instances. Rollbacks undo the bump.
+CREATE TABLE state_revisions (
+ block_hash bytea REFERENCES blocks(hash) ON DELETE CASCADE,
+ source text NOT NULL, revision bigint NOT NULL,
+ PRIMARY KEY(block_hash,source)
+);
+CREATE VIEW state_versions AS
+ SELECT block_hash,sum(revision)::bigint AS revision FROM state_revisions GROUP BY block_hash;
+CREATE FUNCTION bump_state_version() RETURNS trigger
+ LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,public,pg_temp AS $$
+BEGIN
+ IF TG_OP='UPDATE' THEN
+  INSERT INTO state_revisions
+   SELECT block_hash,TG_TABLE_NAME,1 FROM (SELECT block_hash FROM changed UNION SELECT block_hash FROM previous) s ORDER BY 1
+   ON CONFLICT(block_hash,source) DO UPDATE SET revision=state_revisions.revision+1;
+ ELSE
+  INSERT INTO state_revisions SELECT DISTINCT block_hash,TG_TABLE_NAME,1 FROM changed ORDER BY 1
+   ON CONFLICT(block_hash,source) DO UPDATE SET revision=state_revisions.revision+1;
+ END IF;
+ RETURN NULL;
+END $$;
+REVOKE ALL ON FUNCTION bump_state_version() FROM PUBLIC;
+DO $$
+DECLARE t text;
+BEGIN
+ FOREACH t IN ARRAY ARRAY['balance_snapshots','internal_transactions','call_traces','state_changes',
+   'token_transfers','withdrawals','receipts'] LOOP
+  EXECUTE format('CREATE TRIGGER version_insert AFTER INSERT ON %I REFERENCING NEW TABLE AS changed FOR EACH STATEMENT EXECUTE FUNCTION bump_state_version()',t);
+  EXECUTE format('CREATE TRIGGER version_update AFTER UPDATE ON %I REFERENCING OLD TABLE AS previous NEW TABLE AS changed FOR EACH STATEMENT EXECUTE FUNCTION bump_state_version()',t);
+  EXECUTE format('CREATE TRIGGER version_delete AFTER DELETE ON %I REFERENCING OLD TABLE AS changed FOR EACH STATEMENT EXECUTE FUNCTION bump_state_version()',t);
+ END LOOP;
+END $$;
+
+-- >>> 0032_balance_requests.sql
+-- The API can only request balance keys evidenced by the indicated transaction.
+CREATE FUNCTION request_balances(h bytea, pos integer, missing jsonb) RETURNS void
+ LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,public,pg_temp AS $$
+BEGIN
+ IF jsonb_array_length(missing)>256 THEN RETURN; END IF;
+ PERFORM pg_advisory_xact_lock_shared(220022,1);
+ WITH wanted AS (
+  SELECT decode(a,'hex') addr,decode(c,'hex') asset,tid::uint256 token_id
+  FROM jsonb_to_recordset(missing) AS x(a text,c text,tid text)
+ ), eligible AS (
+  SELECT DISTINCT CASE WHEN asset IS NULL THEN 'native_balance' ELSE 'token_balance' END kind,
+   coalesce(asset,''::bytea)||addr||coalesce(convert_to(token_id::text,'UTF8'),''::bytea) k
+  FROM wanted w WHERE NOT EXISTS (
+   SELECT FROM balance_snapshots s WHERE s.block_hash=h AND s.address=w.addr
+    AND s.contract IS NOT DISTINCT FROM w.asset AND s.token_id IS NOT DISTINCT FROM w.token_id)
+  AND CASE WHEN asset IS NULL THEN token_id IS NULL AND (
+   EXISTS(SELECT FROM address_txs a WHERE a.block_hash=h AND a.tx_index=pos AND a.address=w.addr)
+   OR EXISTS(SELECT FROM internal_transactions i WHERE i.block_hash=h AND i.tx_index=pos AND w.addr IN (i.from_address,i.to_address))
+   OR EXISTS(SELECT FROM receipts r WHERE r.block_hash=h AND r.tx_index=pos AND r.contract_address=w.addr))
+  ELSE EXISTS(SELECT FROM token_transfers t WHERE t.block_hash=h AND t.tx_index=pos AND t.contract=w.asset
+   AND w.addr IN (t.sender,t.recipient) AND w.token_id IS NOT DISTINCT FROM
+      CASE WHEN t.standard='ERC-1155' THEN t.token_id END) END
+ )
+ INSERT INTO jobs(kind,block_hash,object_key,epoch)
+ SELECT e.kind,h,e.k,c.epoch FROM eligible e CROSS JOIN chain_state c
+ JOIN blocks b ON b.hash=h AND b.canonical
+ ORDER BY 1,3
+ ON CONFLICT(kind,block_hash,object_key,handler_version) DO UPDATE
+ SET state='queued',epoch=excluded.epoch,attempts=0,retry_at=now(),last_error=NULL
+ WHERE jobs.state IN ('done','cancelled');
+END $$;
+REVOKE ALL ON FUNCTION request_balances(bytea,integer,jsonb) FROM PUBLIC;
+
+-- >>> 0033_csv_exports.sql
+-- Public explorer exports only. The random ID is a bearer capability.
+CREATE TABLE csv_exports (
+ id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+ body text NOT NULL,
+ size_bytes integer GENERATED ALWAYS AS (octet_length(body)) STORED,
+ expires_at timestamptz NOT NULL DEFAULT (now()+interval '1 hour'),
+ CHECK(octet_length(body)<=33554432)
+);
+CREATE INDEX csv_exports_expiry ON csv_exports(expires_at);
+
+CREATE FUNCTION csv_store(payload text) RETURNS text
+ LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,public,pg_temp AS $$
+DECLARE result text;
+BEGIN
+ -- Serialize storage reservations only, not CSV generation or downloads.
+ PERFORM pg_advisory_xact_lock(220022,33);
+ DELETE FROM csv_exports WHERE expires_at<=now();
+ IF (SELECT count(*)>=4096 OR coalesce(sum(size_bytes),0)+octet_length(payload)>536870912 FROM csv_exports)
+ THEN RETURN NULL; END IF;
+ INSERT INTO csv_exports(body) VALUES(payload) RETURNING id::text INTO result;
+ RETURN result;
+END $$;
+
+CREATE FUNCTION csv_read(key uuid,include_body boolean)
+ RETURNS TABLE(payload text,expiry text) LANGUAGE sql STABLE SECURITY DEFINER
+ SET search_path=pg_catalog,public,pg_temp AS $$
+ SELECT CASE WHEN include_body THEN body END,
+        to_char(expires_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"')
+ FROM csv_exports WHERE id=key AND expires_at>statement_timestamp()
+$$;
+
+CREATE FUNCTION csv_usage() RETURNS TABLE(files bigint,bytes bigint)
+ LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,public,pg_temp AS $$
+BEGIN
+ IF pg_try_advisory_xact_lock(220022,33) THEN
+  DELETE FROM csv_exports WHERE expires_at<=now();
+ END IF;
+ RETURN QUERY SELECT count(*),coalesce(sum(size_bytes),0) FROM csv_exports WHERE expires_at>now();
+END $$;
+REVOKE ALL ON FUNCTION csv_store(text),csv_read(uuid,boolean),csv_usage() FROM PUBLIC;
+
+-- >>> 0034_standard_gaps.sql
 -- Standard EVM gaps: rewards, public tags, beacon status and market fields.
 CREATE TABLE chain_reward_config(
  singleton boolean PRIMARY KEY DEFAULT true CHECK(singleton),

@@ -1,3 +1,5 @@
+-- review_fixes (was 0019)
+
 -- Review fixes: current balances, address stats, job scheduling, outbox events.
 
 ALTER TABLE jobs ADD COLUMN IF NOT EXISTS priority smallint NOT NULL DEFAULT 50;

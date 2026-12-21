@@ -6,7 +6,7 @@
 
 | 项 | 说明 |
 | --- | --- |
-| 数据库 | 迁移 **0037**，升级后执行 `deploy/grants.sql` |
+| 数据库 | 迁移 **0010**（10 步，见 `backend/migrations/README.md`），升级后执行 `deploy/grants.sql` |
 | 官方快照 | [文档导航 · 阅读基线](docs/文档导航.md#阅读基线官方对照仓库与版本) |
 | 本机服务 | [UI :3000](http://localhost:3000) · API [:8080](http://localhost:8080) · Stats [:8081](http://localhost:8081) |
 
@@ -36,18 +36,23 @@
 export COMPOSE_FILE=compose.yaml:deploy/services.yaml:deploy/frontend.yaml
 docker compose config --quiet
 docker compose pull postgres roles
-docker compose build migrate verifier frontend
+docker compose build migrate verifier
 docker compose up -d --no-build --pull never
-
 curl -fsS http://127.0.0.1:8080/health/ready
-curl -fsS http://127.0.0.1:8080/index-status
+```
+
+确认后端正常后再构建前端（`pnpm run build` 内存占用高，Docker Desktop 建议 **≥ 8 GiB** 内存，或见下）：
+
+```sh
+docker compose build frontend   # 可设 FRONTEND_BUILD_HEAP_MB=6144 或 8192
+docker compose up -d --no-build frontend
 curl -fsS http://127.0.0.1:8080/api/v2/main-page/blocks
 ```
 
-然后打开 [http://localhost:3000](http://localhost:3000)。
+打开 [http://localhost:3000](http://localhost:3000)。也可用本机 `CHAIN_ID=… ./deploy/frontend-dev.sh` 代替镜像构建。
 
-- `migrate`、`roles` 为一次性任务，退出码 `0` 即正常。
-- 仅后端：从 `COMPOSE_FILE` 与 `build` 中去掉 `frontend`。
+- `migrate`、`roles` 一次性任务退出码须为 `0`；失败时执行 `docker compose logs migrate`（常见：`POSTGRES_PASSWORD` 与已有 `data/postgres` 卷不一致）。
+- 仅后端：`COMPOSE_FILE=compose.yaml:deploy/services.yaml`，不要 build `frontend`。
 - 停止：`docker compose down`（默认保留数据卷）。
 - 数据库账号：[11 · 本机数据库账号](docs/11-目录与服务部署.md#local-db-accounts)。
 - 监控（可选）：`COMPOSE_FILE` 追加 `deploy/monitoring.yaml`，见 [11 · 部署](docs/11-目录与服务部署.md)。
@@ -108,7 +113,7 @@ flowchart TB
 | `INDEX_STATE_DIFFS` | prestate 精确原生币差异（[21 · State Changes](docs/21-State-Changes.md)） |
 | `INDEX_ERC20_METADATA` · `INDEX_NFT_URI` | 代币元数据；NFT URI（可配 `IPFS_GATEWAY`） |
 | `INDEX_PENDING` · `INDEX_UNCLES` | pending 快照；叔块头 |
-| `MARKET_*` | 行情入库（[24 · 行情源](docs/24-行情源配置.md)，需 0037 + grants） |
+| `MARKET_*` | 行情入库（[24 · 行情源](docs/24-行情源配置.md)，需完整迁移 + grants） |
 | `READ_RPC_URL` | API 专用只读节点（已验证合约 view / pure） |
 
 按高度补历史（闭区间，建议分段）：

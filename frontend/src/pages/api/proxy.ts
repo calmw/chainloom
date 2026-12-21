@@ -38,7 +38,7 @@ const handler = async(nextReq: NextApiRequest, nextRes: NextApiResponse) => {
   let apiRes;
   try {
     apiRes = await fetchFactory(nextReq)(
-      statsProxyUrl(url),
+      proxyUpstreamUrl(url),
       pickBy(pick(nextReq, [ 'body', 'method' ]), Boolean),
     );
   } catch {
@@ -75,19 +75,37 @@ const handler = async(nextReq: NextApiRequest, nextRes: NextApiResponse) => {
 // Next.js server shares the API network namespace, where that host port is closed.
 // STATS_INTERNAL_URL is the address this server can actually reach.
 function statsProxyUrl(url: URL): string {
-  const internal = process.env.STATS_INTERNAL_URL;
   const statsHost = process.env.NEXT_PUBLIC_STATS_API_HOST || appConfig.apis.stats?.endpoint;
-  if (!internal || !statsHost) {
+  return rewritePublicOrigin(url, statsHost, process.env.STATS_INTERNAL_URL);
+}
+
+function publicCoreApiOrigin(): string | undefined {
+  const { NEXT_PUBLIC_API_PROTOCOL, NEXT_PUBLIC_API_HOST, NEXT_PUBLIC_API_PORT } = process.env;
+  if (NEXT_PUBLIC_API_PROTOCOL && NEXT_PUBLIC_API_HOST && NEXT_PUBLIC_API_PORT) {
+    return `${ NEXT_PUBLIC_API_PROTOCOL }://${ NEXT_PUBLIC_API_HOST }:${ NEXT_PUBLIC_API_PORT }`;
+  }
+  return appConfig.apis.core?.endpoint;
+}
+
+function rewritePublicOrigin(url: URL, publicBase: string | undefined, internalBase: string | undefined): string {
+  if (!internalBase || !publicBase) {
     return url.toString();
   }
   try {
-    if (url.origin !== new URL(statsHost).origin) {
+    const publicOrigin = new URL(publicBase).origin;
+    if (url.origin !== publicOrigin) {
       return url.toString();
     }
-    return new URL(`${ url.pathname }${ url.search }`, internal).toString();
+    return new URL(`${ url.pathname }${ url.search }`, internalBase).toString();
   } catch {
     return url.toString();
   }
+}
+
+// Browser uses localhost (published ports). The Next.js server in Compose reaches api/stats by service name.
+function proxyUpstreamUrl(url: URL): string {
+  const afterCore = rewritePublicOrigin(url, publicCoreApiOrigin(), process.env.API_INTERNAL_URL);
+  return statsProxyUrl(new URL(afterCore));
 }
 
 export default handler;

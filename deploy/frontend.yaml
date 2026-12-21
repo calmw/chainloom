@@ -1,10 +1,12 @@
 # Next.js runs on the default Compose network (same as api, stats, postgres).
 # Browser: APP_HOST:APP_PORT (default localhost:3000), API :8080, Stats :8081.
-# Server-side dev proxy rewrites Stats to STATS_INTERNAL_URL (http://stats:8080).
+# Server-side proxy rewrites public API/Stats URLs to API_INTERNAL_URL / STATS_INTERNAL_URL (Compose service names).
 services:
   frontend:
     build:
       context: ./frontend
+      args:
+        FRONTEND_BUILD_HEAP_MB: ${FRONTEND_BUILD_HEAP_MB:-4096}
     env_file: ./deploy/frontend.env
     environment:
       NEXT_PUBLIC_APP_PROTOCOL: ${APP_PROTOCOL:-http}
@@ -23,6 +25,7 @@ services:
       NEXT_PUBLIC_NETWORK_CURRENCY_DECIMALS: ${NETWORK_CURRENCY_DECIMALS:-18}
       NEXT_PUBLIC_IS_TESTNET: ${NETWORK_IS_TESTNET:-false}
       NEXT_PUBLIC_STATS_API_HOST: ${STATS_API_HOST:-http://localhost:8081}
+      API_INTERNAL_URL: ${API_INTERNAL_URL:-http://api:8080}
       STATS_INTERNAL_URL: ${STATS_INTERNAL_URL:-http://stats:8080}
       NEXT_PUBLIC_WALLET_CONNECT_PROJECT_ID: ${WALLET_CONNECT_PROJECT_ID:-}
       NEXT_PUBLIC_HOT_CONTRACTS_ENABLED: ${NEXT_PUBLIC_HOT_CONTRACTS_ENABLED:-true}

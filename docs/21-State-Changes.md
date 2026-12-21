@@ -1,6 +1,6 @@
 # 21 · State Changes（状态变化）
 
-从迁移 **0029** 起，交易详情页的 state changes **默认按需计算**，不再为每笔交易持久化完整投影。可选 **`INDEX_STATE_DIFFS=true`** 时，Worker 用 prestateTracer 为**新块**写入精确原生币差异（见 [运行配置](20-运行配置.md)）。历史 **0025** 块级投影路径已弃用，仅作迁移考古参考。
+从 **`0008_product_api.sql`**（原 0029）起，交易详情页的 state changes **默认按需计算**，不再为每笔交易持久化完整投影。可选 **`INDEX_STATE_DIFFS=true`** 时，Worker 用 prestateTracer 为**新块**写入精确原生币差异（见 [运行配置](20-运行配置.md)）。`0007` 中块级 state_changes 表已弃用，仅作考古参考。
 
 相关：[余额补全与多实例](22-余额补全与多实例缓存.md) · [统一缓存](23-统一缓存与共享导出.md) · [性能与游标](16-大数据量数据库与接口性能方案.md)
 
@@ -8,7 +8,7 @@
 
 1. `canonical_transactions` 校验交易仍在主链。Moka 缓存键含块哈希、交易位置、精确标记、父块版本与分页；同键并发共享一次计算。
 2. 未命中时按块内后缀读取净变化，排除失败价值转移与回滚内部调用；ERC-721/1155 与原生币规则见 `backend/crates/api/src/sql/state_changes.sql`。无追踪且无精确值时余额可为 null。
-3. 查询只读 PostgreSQL，不在线 RPC。0031 起版本由数据库递增；展示可能滞后一个 TTL。
+3. 查询只读 PostgreSQL，不在线 RPC。`0009` 起 state_versions 递增；展示可能滞后一个 TTL。
 
 算法要点：用**同哈希块末快照**减去本笔之后的净变化得到交易后余额，再减本笔变化得到交易前余额（与官方 helper 正推等价，少读上一块）。
 
