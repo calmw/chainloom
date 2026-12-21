@@ -39,11 +39,13 @@ async fn query_line(
 ) -> Result<Value, StatusCode> {
     let key = line_cache_key(id, resolution, from, to);
     {
-        let cache = LINE_CACHE.lock().map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
-        if let Some((expires, value)) = cache.get(&key) {
-            if *expires > Instant::now() {
-                return Ok(value.clone());
-            }
+        let cache = LINE_CACHE
+            .lock()
+            .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+        if let Some((expires, value)) = cache.get(&key)
+            && *expires > Instant::now()
+        {
+            return Ok(value.clone());
         }
     }
     let points: Value = sqlx::query_scalar(line_sql(id))
