@@ -30,6 +30,5 @@ chainloom-query = { path = "crates/query" }
 chainloom-http = { path = "crates/http" }
 chainloom-api = { path = "crates/api" }
 chainloom-enrich = { path = "crates/enrich" }
-chainloom-integrations = { path = "crates/integrations" }
 chainloom-stats = { path = "crates/stats" }
 chainloom-verifier = { path = "crates/verifier" }
