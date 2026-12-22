@@ -114,7 +114,8 @@ recreate_owned_db() {
 
 # 推送前检查始终使用专用测试库，避免误伤业务库。
 prepare_owned_test_db() {
-  unset DATABASE_URL || true
+  unset DATABASE_URL READ_DATABASE_URL INDEX_DATABASE_URL WORKER_DATABASE_URL \
+    STATS_DATABASE_URL VERIFIER_DATABASE_URL || true
   start_test_postgres
   recreate_owned_db
 }

@@ -76,6 +76,12 @@ services:
       VERIFIER_URL: http://verifier:8080
       VERIFIER_TOKEN: ${VERIFIER_TOKEN:-}
       SOURCIFY_SERVER_URL: ${SOURCIFY_SERVER_URL:-https://sourcify.dev/server}
+      SOURCIFY_PUBLISH: ${SOURCIFY_PUBLISH:-false}
+      ENS_REGISTRAR: ${ENS_REGISTRAR:-}
+      SIGNATURE_PROVIDER_URL: ${SIGNATURE_PROVIDER_URL:-}
+      DEX_FACTORIES: ${DEX_FACTORIES:-}
+      SMTP_URL: ${SMTP_URL:-}
+      SMTP_FROM: ${SMTP_FROM:-}
       CORS_ALLOW_ORIGINS: ${CORS_ALLOW_ORIGINS:-}
       READ_DATABASE_URL: postgres://chainloom_api:${API_PASSWORD}@postgres/chainloom
     ports: ["127.0.0.1:8080:8080"]

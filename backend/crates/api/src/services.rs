@@ -103,6 +103,7 @@ pub async fn get(
         ["protocols"] => protocols().await,
         ["addresses:lookup"] => {
             address_lookup(
+                p,
                 params
                     .get("address")
                     .or(params.get("resolved_to"))
@@ -113,15 +114,22 @@ pub async fn get(
         }
         ["addresses", address] => address_domain(address).await?,
         ["domains:lookup"] => {
-            domain_lookup(params.get("name").map(String::as_str).unwrap_or("")).await?
+            domain_lookup(p, params.get("name").map(String::as_str).unwrap_or("")).await?
         }
-        ["domains", name] => domain_info(name).await?,
+        ["domains", name] => domain_info(p, name).await?,
         ["domains", name, "events"] => domain_events(p, name).await?,
         ["chains", _, "verified-addresses"] => verified(p).await?,
         ["chains", _, "verified-addresses:type"] => verified(p).await?,
         ["chains", _, "token-infos", hash] => token_info(p, hash).await?,
-        ["chains", _, "pools"] => json!({"pools":[],"next_page_params":null}),
-        ["chains", _, "pools", _] => return Err(StatusCode::NOT_FOUND),
+        ["chains", chain, "pools"] => {
+            list_pools(
+                p,
+                chain,
+                params.get("query").map(String::as_str).unwrap_or(""),
+            )
+            .await?
+        }
+        ["chains", chain, "pools", hash] => pool_info(p, chain, hash).await?,
         ["chains", _, "marketplace", "dapps"] => json!([]),
         ["chains", _, "token-info-submissions", "selectors"] => json!({"selectors":[]}),
         ["chains", _, "token-info-submissions"] => {
@@ -276,17 +284,17 @@ async fn protocols() -> Value {
     }
 }
 
-async fn address_lookup(address: &str) -> Result<Value, StatusCode> {
+async fn address_lookup(p: &PgPool, address: &str) -> Result<Value, StatusCode> {
     let Some(name) = reverse(address).await? else {
         return Ok(json!({"items":[],"next_page_params":null}));
     };
-    Ok(json!({"items":[domain_json(&name, address).await?],"next_page_params":null}))
+    Ok(json!({"items":[domain_json(p, &name, address).await?],"next_page_params":null}))
 }
 async fn address_domain(address: &str) -> Result<Value, StatusCode> {
     let name = reverse(address).await?;
     Ok(json!({"domain": name.map(|n| json!({"name": n})), "resolved_address": {"hash": address}}))
 }
-async fn domain_lookup(name: &str) -> Result<Value, StatusCode> {
+async fn domain_lookup(p: &PgPool, name: &str) -> Result<Value, StatusCode> {
     if name.is_empty() {
         return Ok(json!({"items":[],"next_page_params":null}));
     }
@@ -295,40 +303,280 @@ async fn domain_lookup(name: &str) -> Result<Value, StatusCode> {
         return Ok(json!({"items":[],"next_page_params":null}));
     }
     Ok(
-        json!({"items":[domain_json(name, resolved.as_deref().unwrap_or("")).await?],"next_page_params":null}),
+        json!({"items":[domain_json(p, name, resolved.as_deref().unwrap_or("")).await?],"next_page_params":null}),
     )
 }
-async fn domain_info(name: &str) -> Result<Value, StatusCode> {
+async fn domain_info(p: &PgPool, name: &str) -> Result<Value, StatusCode> {
     let resolved = resolve(name).await?.unwrap_or_default();
     if resolved.is_empty() && owner(name).await?.is_none() {
         return Err(StatusCode::NOT_FOUND);
     }
-    domain_json(name, &resolved).await
+    domain_json(p, name, &resolved).await
 }
 async fn domain_events(p: &PgPool, name: &str) -> Result<Value, StatusCode> {
     let node = namehash(name);
+    let label = eth_label(name).map(|label| keccak256(label.as_bytes()));
     let items: Vec<Value> = sqlx::query_scalar(
-        "SELECT jsonb_build_object('transaction_hash',item->>'transaction_hash','block_number',height,'name',$2) FROM explorer_logs WHERE emitter=$1 AND topic1=$3 ORDER BY height DESC LIMIT 50",
+        "SELECT jsonb_build_object('transaction_hash',l.item->>'transaction_hash','block_number',l.height,'timestamp',b.timestamp,'name',$2) FROM explorer_logs l JOIN blocks b ON b.hash=l.block_hash WHERE (l.emitter=$1 AND l.topic1=$3) OR ($4::bytea IS NOT NULL AND l.topic1=$4) ORDER BY l.height DESC LIMIT 50",
     )
     .bind(v2::bytes(REGISTRY, 20)?)
     .bind(name)
     .bind(node.as_slice())
+    .bind(label.as_ref().map(|v| v.as_slice()))
     .fetch_all(p)
     .await
     .map_err(v2::db)?;
     Ok(json!({"items":items,"next_page_params":null}))
 }
-async fn domain_json(name: &str, resolved: &str) -> Result<Value, StatusCode> {
+async fn domain_json(p: &PgPool, name: &str, resolved: &str) -> Result<Value, StatusCode> {
     let owner = owner(name).await?;
+    let expiry = expiry_date(name).await;
     Ok(json!({
         "id": format!("0x{}", hex::encode(namehash(name))),
         "name": name,
         "resolved_address": if resolved.is_empty() { Value::Null } else { json!({"hash": resolved}) },
         "owner": owner.map(|hash| json!({"hash": hash})),
         "protocol": protocol(),
-        "expiry_date": null,
-        "registration_date": null
+        "expiry_date": expiry,
+        "registration_date": registration_date(p, name).await
     }))
+}
+pub async fn search_ens(query: &str) -> Option<Value> {
+    let name = query.trim().trim_end_matches('.').to_ascii_lowercase();
+    if !name.contains('.') || name.len() > 255 {
+        return None;
+    }
+    let resolved = resolve(&name).await.ok().flatten();
+    if resolved.is_none() && owner(&name).await.ok().flatten().is_none() {
+        return None;
+    }
+    let expiry = expiry_date(&name).await;
+    let address = resolved.clone();
+    Some(json!({
+        "type": "ens_domain",
+        "name": name,
+        "address_hash": address,
+        "is_smart_contract_verified": false,
+        "is_smart_contract_address": false,
+        "ens_info": {
+            "address_hash": resolved,
+            "expiry_date": expiry,
+            "name": name,
+            "names_count": 1,
+            "protocol": protocol()
+        },
+        "priority": 0,
+        "reputation": "ok"
+    }))
+}
+async fn registration_date(p: &PgPool, name: &str) -> Value {
+    let Some(label) = eth_label(name) else {
+        return Value::Null;
+    };
+    let topic = keccak256(label.as_bytes());
+    let registered = keccak256(b"NameRegistered(string,bytes32,address,uint256)");
+    let registered_cost = keccak256(b"NameRegistered(string,bytes32,address,uint256,uint256)");
+    let ts: Option<i64> = sqlx::query_scalar(
+        "SELECT extract(epoch from b.timestamp)::bigint FROM explorer_logs l JOIN blocks b ON b.hash=l.block_hash WHERE l.topic1=$1 AND l.topic0 IN ($2,$3) ORDER BY l.height ASC LIMIT 1",
+    )
+    .bind(topic.as_slice())
+    .bind(registered.as_slice())
+    .bind(registered_cost.as_slice())
+    .fetch_optional(p)
+    .await
+    .ok()
+    .flatten();
+    ts.map(|v| json!(iso8601(v as u64))).unwrap_or(Value::Null)
+}
+fn eth_label(name: &str) -> Option<&str> {
+    let labels: Vec<&str> = name.trim_end_matches('.').split('.').collect();
+    (labels.len() >= 2 && labels.last() == Some(&"eth")).then_some(labels[labels.len() - 2])
+}
+async fn expiry_date(name: &str) -> Value {
+    let Some(label) = eth_label(name) else {
+        return Value::Null;
+    };
+    let registrar = std::env::var("ENS_REGISTRAR")
+        .unwrap_or_else(|_| "0x57f1887a8BF19b14fC0dF6Fd9B2acc9Af147eA85".into());
+    let id = keccak256(label.as_bytes());
+    let mut data = keccak256(b"nameExpires(uint256)")[..4].to_vec();
+    data.extend_from_slice(id.as_slice());
+    let Ok(out) = eth_call(&registrar, &data).await else {
+        return Value::Null;
+    };
+    if out.len() < 32 {
+        return Value::Null;
+    }
+    let mut bytes = [0u8; 8];
+    bytes.copy_from_slice(&out[out.len() - 8..]);
+    let ts = u64::from_be_bytes(bytes);
+    if ts == 0 {
+        Value::Null
+    } else {
+        json!(iso8601(ts))
+    }
+}
+fn iso8601(ts: u64) -> String {
+    let secs = ts as i64;
+    let days = secs.div_euclid(86400);
+    let tod = secs.rem_euclid(86400) as u32;
+    let (year, month, day) = civil_from_days(days);
+    format!(
+        "{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}Z",
+        tod / 3600,
+        (tod % 3600) / 60,
+        tod % 60
+    )
+}
+fn civil_from_days(days: i64) -> (i32, u32, u32) {
+    let z = days + 719468;
+    let era = z.div_euclid(146097);
+    let doe = (z - era * 146097) as u32;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    let y = yoe as i32 + era as i32 * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    (y + i32::from(m <= 2), m, d)
+}
+async fn list_pools(p: &PgPool, chain: &str, query: &str) -> Result<Value, StatusCode> {
+    let items = pool_rows(p, chain, None, query).await?;
+    Ok(json!({"items": items, "next_page_params": null}))
+}
+async fn pool_info(p: &PgPool, chain: &str, hash: &str) -> Result<Value, StatusCode> {
+    pool_rows(p, chain, Some(hash), "")
+        .await?
+        .into_iter()
+        .next()
+        .ok_or(StatusCode::NOT_FOUND)
+}
+#[derive(sqlx::FromRow)]
+struct PoolLog {
+    emitter: Vec<u8>,
+    topic0: Vec<u8>,
+    topic1: Vec<u8>,
+    topic2: Vec<u8>,
+    topic3: Option<Vec<u8>>,
+    data: Vec<u8>,
+    base_symbol: Option<String>,
+    quote_symbol: Option<String>,
+    base_icon: Option<String>,
+    quote_icon: Option<String>,
+}
+async fn pool_rows(
+    p: &PgPool,
+    chain: &str,
+    hash: Option<&str>,
+    query: &str,
+) -> Result<Vec<Value>, StatusCode> {
+    let pair = keccak256(b"PairCreated(address,address,address,uint256)");
+    let pool = keccak256(b"PoolCreated(address,address,uint24,int24,address)");
+    let want = hash.map(|h| v2::bytes(h, 20)).transpose()?;
+    let limit: i64 = if hash.is_some() { 5000 } else { 200 };
+    let rows: Vec<PoolLog> = sqlx::query_as(
+        "SELECT l.emitter,l.topic0,l.topic1,l.topic2,l.topic3,l.data,t0.symbol AS base_symbol,t1.symbol AS quote_symbol,t0.item->>'icon_url' AS base_icon,t1.item->>'icon_url' AS quote_icon
+         FROM explorer_logs l
+         LEFT JOIN explorer_tokens t0 ON t0.contract=substring(l.topic1 from 13)
+         LEFT JOIN explorer_tokens t1 ON t1.contract=substring(l.topic2 from 13)
+         WHERE l.topic0 IN ($1,$2) AND l.topic1 IS NOT NULL AND l.topic2 IS NOT NULL
+         ORDER BY l.height DESC LIMIT $3",
+    )
+    .bind(pair.as_slice())
+    .bind(pool.as_slice())
+    .bind(limit)
+    .fetch_all(p)
+    .await
+    .map_err(v2::db)?;
+    let factories: Vec<Vec<u8>> = std::env::var("DEX_FACTORIES")
+        .unwrap_or_default()
+        .split(',')
+        .filter_map(|item| {
+            hex::decode(item.trim())
+                .ok()
+                .filter(|bytes| bytes.len() == 20)
+        })
+        .collect();
+    let q = query.trim().to_ascii_lowercase();
+    let mut items = Vec::new();
+    for PoolLog {
+        emitter,
+        topic0,
+        topic1: token0,
+        topic2: token1,
+        topic3,
+        data,
+        base_symbol: sym0,
+        quote_symbol: sym1,
+        base_icon: icon0,
+        quote_icon: icon1,
+    } in rows
+    {
+        if !factories.is_empty() && !factories.iter().any(|factory| factory == &emitter) {
+            continue;
+        }
+        if token0.len() < 32 || token1.len() < 32 {
+            continue;
+        }
+        let Some(pool_addr) = pool_address(&topic0, pair.as_slice(), &data) else {
+            continue;
+        };
+        if want.as_ref().is_some_and(|want| want != &pool_addr) {
+            continue;
+        }
+        let base = format!("0x{}", hex::encode(&token0[12..]));
+        let quote = format!("0x{}", hex::encode(&token1[12..]));
+        let contract = format!("0x{}", hex::encode(&pool_addr));
+        let base_sym = sym0.unwrap_or_else(|| "TOKEN".into());
+        let quote_sym = sym1.unwrap_or_else(|| "TOKEN".into());
+        if !q.is_empty()
+            && !contract.contains(&q)
+            && !base.contains(&q)
+            && !quote.contains(&q)
+            && !base_sym.to_ascii_lowercase().contains(&q)
+            && !quote_sym.to_ascii_lowercase().contains(&q)
+        {
+            continue;
+        }
+        let v3 = topic0.as_slice() == pool.as_slice();
+        let fee = if v3 {
+            topic3
+                .as_ref()
+                .and_then(|t| t.get(29..32))
+                .map(|b| u32::from_be_bytes([0, b[0], b[1], b[2]]).to_string())
+        } else {
+            Some("3000".into())
+        };
+        items.push(json!({
+            "pool_id": contract,
+            "contract_address": contract,
+            "chain_id": chain,
+            "is_contract": true,
+            "base_token_address": base,
+            "base_token_symbol": base_sym,
+            "base_token_icon_url": icon0,
+            "quote_token_address": quote,
+            "quote_token_symbol": quote_sym,
+            "quote_token_icon_url": icon1,
+            "base_token_fully_diluted_valuation_usd": "0",
+            "base_token_market_cap_usd": "0",
+            "fee": fee,
+            "liquidity": "0",
+            "dex": {"id": if v3 { "uniswap_v3" } else { "uniswap_v2" }, "name": if v3 { "Uniswap V3" } else { "Uniswap V2" }},
+            "coin_gecko_terminal_url": ""
+        }));
+        if items.len() >= 50 {
+            break;
+        }
+    }
+    Ok(items)
+}
+fn pool_address(topic0: &[u8], pair_topic: &[u8], data: &[u8]) -> Option<Vec<u8>> {
+    if topic0 == pair_topic {
+        data.get(12..32).map(|v| v.to_vec())
+    } else {
+        data.get(44..64).map(|v| v.to_vec())
+    }
 }
 
 fn namehash(name: &str) -> [u8; 32] {
@@ -548,4 +796,14 @@ fn base64(input: &str) -> String {
         });
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn iso8601_formats_unix_epoch() {
+        assert_eq!(iso8601(0), "1970-01-01T00:00:00Z");
+        assert_eq!(iso8601(1_704_067_200), "2024-01-01T00:00:00Z");
+    }
 }

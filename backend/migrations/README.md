@@ -1,6 +1,6 @@
 # 数据库迁移
 
-SQLx 按文件名前缀顺序执行本目录下的 **13** 个合并迁移（原为 37 个单文件，已按主题折叠）。
+SQLx 按文件名前缀顺序执行本目录下的 **14** 个合并迁移（原为 37 个单文件，已按主题折叠）。
 
 | 文件 | 原版本区间 | 内容摘要 |
 | --- | --- | --- |
@@ -17,10 +17,11 @@ SQLx 按文件名前缀顺序执行本目录下的 **13** 个合并迁移（原�
 | `0011_stats_daily.sql` | — | Stats 折线图日级预聚合 `stats_daily` + 回填 |
 | `0012_block_fees.sql` | — | 区块手续费汇总；最近 24 小时费用读 `chain_fees_24h()` |
 | `0013_account_search_path.sql` | — | 恢复 `cl_address` / `cl_public_tags` 的 search_path，账户关注列表可解析地址 |
+| `0014_practical_gaps.sql` | — | OTP 向 API 返回验证码，供 SMTP 发信 |
 
 ## 升级说明（重要）
 
-- **全新库**：`chainloom migrate` 依次跑完 **13** 步后，再跑 `deploy/roles.sql`（Compose 的 `roles` 服务）。
+- **全新库**：`chainloom migrate` 依次跑完 **14** 步后，再跑 `deploy/roles.sql`（Compose 的 `roles` 服务）。
 - **已有库**：执行 `0011` 时会跑一次 `rebuild_stats_daily()`（与旧 `line.sql` 等价的全表扫描，仅迁移时一次）。大批量历史回填后可再执行 `SELECT rebuild_stats_daily();`。
 - **曾用旧版 37 步迁移的库**：`_sqlx_migrations` 中记录与当前文件 **校验和不兼容**，请勿在中途库上直接替换。可选：
   1. 开发环境：备份后删 `data/postgres` 卷，重新 `migrate` + `roles`；或

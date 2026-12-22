@@ -83,6 +83,10 @@ pub async fn send_otp(
     let email = body["email"]
         .as_str()
         .ok_or(StatusCode::UNPROCESSABLE_ENTITY)?;
+    let dev = std::env::var("ACCOUNT_DEV_OTP").as_deref() == Ok("true");
+    if !dev && !crate::mail::configured() {
+        return Err(StatusCode::SERVICE_UNAVAILABLE);
+    }
     let data: Value = sqlx::query_scalar("SELECT cl_login('send_otp',$1,$2)")
         .bind(email)
         .bind(json!({"dev": std::env::var("ACCOUNT_DEV_OTP").as_deref()==Ok("true")}))
@@ -92,12 +96,16 @@ pub async fn send_otp(
     if data["invalid"] == true {
         return Err(StatusCode::UNPROCESSABLE_ENTITY);
     }
-    if std::env::var("ACCOUNT_DEV_OTP").as_deref() != Ok("true")
-        && std::env::var("SMTP_URL").is_err()
-    {
-        return Err(StatusCode::SERVICE_UNAVAILABLE);
+    if !dev {
+        let code = data["otp_code"]
+            .as_str()
+            .or_else(|| data["dev_code"].as_str())
+            .ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
+        crate::mail::send_otp(email, code)
+            .await
+            .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
     }
-    if std::env::var("ACCOUNT_DEV_OTP").as_deref() == Ok("true") {
+    if dev {
         return Ok(Json(json!({"ok":true,"dev_code":data["dev_code"]})));
     }
     Ok(Json(json!({"ok":true})))

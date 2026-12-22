@@ -6,7 +6,7 @@
 
 | 项 | 说明 |
 | --- | --- |
-| 数据库 | 迁移 **0013**（13 步，见 `backend/migrations/README.md`），升级后执行 `deploy/grants.sql` |
+| 数据库 | 迁移 **0014**（14 步，见 `backend/migrations/README.md`），升级后执行 `deploy/grants.sql` |
 | 官方快照 | [文档导航 · 阅读基线](docs/文档导航.md#阅读基线官方对照仓库与版本) |
 | 本机服务 | [UI :3000](http://localhost:3000) · API [:8080](http://localhost:8080) · Stats [:8081](http://localhost:8081) |
 

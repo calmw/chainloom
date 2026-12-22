@@ -13,6 +13,7 @@ mod eth_rpc;
 mod extra;
 mod gaps;
 mod graphql;
+mod mail;
 mod metrics;
 mod proxy;
 mod read;
@@ -244,12 +245,69 @@ async fn instance(
         .map(Json)
         .ok_or(StatusCode::NOT_FOUND)
 }
-async fn signatures(Path(selector): Path<String>) -> Response {
+async fn signatures(State(q): State<Option<Queries>>, Path(selector): Path<String>) -> Response {
     let key = hex::decode(selector).map_err(|_| StatusCode::BAD_REQUEST)?;
     if !matches!(key.len(), 4 | 32) {
         return Err(StatusCode::BAD_REQUEST);
     }
-    Ok(Json(decode::signatures(&key)))
+    Ok(Json(
+        lookup_signatures(q.as_ref().map(|q| q.0.pool()), &key).await,
+    ))
+}
+async fn lookup_signatures(pool: Option<&sqlx::PgPool>, key: &[u8]) -> serde_json::Value {
+    let mut extra = Vec::new();
+    if let Some(pool) = pool
+        && let Ok(rows) = sqlx::query_scalar::<_, serde_json::Value>(
+            "SELECT abi FROM current_verifications WHERE jsonb_typeof(abi)='array' LIMIT 500",
+        )
+        .fetch_all(pool)
+        .await
+    {
+        for abi in rows {
+            if let Ok(parsed) = serde_json::from_value(abi) {
+                extra.push(parsed);
+            }
+        }
+    }
+    let mut body = decode::signatures_with(key, &extra);
+    if body["candidates"].as_array().is_some_and(|v| v.is_empty())
+        && let Some(found) = remote_signatures(key).await
+    {
+        body = found;
+    }
+    body
+}
+async fn remote_signatures(key: &[u8]) -> Option<serde_json::Value> {
+    let base = std::env::var("SIGNATURE_PROVIDER_URL").ok()?;
+    if base.trim().is_empty() {
+        return None;
+    }
+    let hex = format!("0x{}", hex::encode(key));
+    let path = if key.len() == 32 {
+        "event-signatures"
+    } else {
+        "signatures"
+    };
+    let url = format!(
+        "{}/api/v1/{path}/?hex_signature={hex}",
+        base.trim_end_matches('/')
+    );
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(4))
+        .build()
+        .ok()?;
+    let body: serde_json::Value = client.get(url).send().await.ok()?.json().await.ok()?;
+    let mut candidates: Vec<String> = body["results"]
+        .as_array()?
+        .iter()
+        .filter_map(|item| item["text_signature"].as_str().map(str::to_owned))
+        .collect();
+    candidates.sort();
+    candidates.dedup();
+    if candidates.is_empty() {
+        return None;
+    }
+    Some(serde_json::json!({"source":"provider","candidates":candidates}))
 }
 
 #[cfg(test)]

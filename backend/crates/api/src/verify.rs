@@ -90,11 +90,15 @@ pub async fn submit(
         json!({}),
     )));
     tokio::spawn(async move {
+        let published = payload.clone();
         let result = if payload.get("deployed_bytecode").is_some() {
             record(&url, &token, payload).await
         } else {
             compile(&url, &token, payload).await
         };
+        if result.is_ok() {
+            let _ = publish_sourcify(&published).await;
+        }
         let payload = match result {
             Ok(()) => json!({"status":"success"}),
             Err(message) => json!({"status":"error","errors":{"contract_source_code":[message]}}),
@@ -358,6 +362,90 @@ async fn proxy_payload(q: &Queries, address: &Address) -> Result<Value, StatusCo
         "deployed_bytecode": format!("0x{}", chainloom_chain::hex::encode(&runtime)),
         "provider": "proxy-implementation"
     }))
+}
+
+async fn publish_sourcify(payload: &Value) -> Result<(), String> {
+    if !matches!(
+        std::env::var("SOURCIFY_PUBLISH").as_deref(),
+        Ok("true" | "1")
+    ) {
+        return Ok(());
+    }
+    let address = payload["address"].as_str().ok_or("missing address")?;
+    let chain = payload["chain_id"]
+        .as_str()
+        .map(str::to_owned)
+        .or_else(|| std::env::var("CHAIN_ID").ok())
+        .ok_or("missing chain id")?;
+    let compiler = payload["compiler_version"]
+        .as_str()
+        .or_else(|| payload["compiler"].as_str())
+        .unwrap_or("0.8.30");
+    let mut sources = serde_json::Map::new();
+    if let Some(map) = payload["sources"].as_object() {
+        for (name, value) in map {
+            let content = value["content"]
+                .as_str()
+                .or_else(|| value.as_str())
+                .unwrap_or("");
+            sources.insert(name.clone(), json!({"content": content}));
+        }
+    }
+    if sources.is_empty() {
+        return Ok(());
+    }
+    let language = match payload["language"].as_str().unwrap_or("solidity") {
+        "vyper" => "Vyper",
+        "yul" => "Yul",
+        _ => "Solidity",
+    };
+    let settings = payload
+        .get("settings")
+        .filter(|value| value.is_object())
+        .cloned()
+        .unwrap_or_else(|| {
+            json!({
+                "optimizer": {
+                    "enabled": payload["optimizer_runs"].as_u64().is_some(),
+                    "runs": payload["optimizer_runs"].as_u64().unwrap_or(200)
+                }
+            })
+        });
+    let mut body = json!({
+        "stdJsonInput": {
+            "language": language,
+            "sources": sources,
+            "settings": settings
+        },
+        "compilerVersion": compiler.trim_start_matches('v')
+    });
+    if let (Some(file), Some(name)) = (payload["file"].as_str(), payload["contract"].as_str())
+        && !file.is_empty()
+        && !name.is_empty()
+    {
+        body["contractIdentifier"] = json!(format!("{file}:{name}"));
+    }
+    let base = std::env::var("SOURCIFY_SERVER_URL")
+        .unwrap_or_else(|_| "https://sourcify.dev/server".into());
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(20))
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .map_err(|err| err.to_string())?;
+    let response = client
+        .post(format!(
+            "{}/v2/verify/{chain}/{address}",
+            base.trim_end_matches('/')
+        ))
+        .json(&body)
+        .send()
+        .await
+        .map_err(|err| err.to_string())?;
+    if response.status().is_success() || response.status().as_u16() == 202 {
+        Ok(())
+    } else {
+        Err(format!("sourcify publish failed: {}", response.status()))
+    }
 }
 
 async fn compile(url: &str, token: &str, payload: Value) -> Result<(), String> {

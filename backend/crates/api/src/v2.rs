@@ -534,18 +534,21 @@ pub async fn get(p: &PgPool, path: &str, params: &Params, csv: bool) -> Result<V
             if text.is_empty() || text.len() > 256 {
                 return Err(INVALID);
             }
-            let found = sqlx::query_scalar::<_, V>(include_str!("sql/search.sql"))
+            let mut found = sqlx::query_scalar::<_, V>(include_str!("sql/search.sql"))
                 .bind(hex::decode(text).ok())
                 .bind(number(text).ok())
                 .bind(text)
                 .fetch_all(p)
                 .await
                 .map_err(db)?;
+            if let Some(domain) = crate::services::search_ens(text).await {
+                found.insert(0, domain);
+            }
             return Ok(match route {
                 ["search", "quick"] => V::Array(found),
                 ["search", "check-redirect"] => {
                     let x = found.first();
-                    json!({"redirect":x.is_some(),"type":x.map(|r|&r["type"]),"parameter":x.map(|r|r.get("transaction_hash").or(r.get("block_hash")).unwrap_or(&r["address_hash"]))})
+                    json!({"redirect":x.is_some(),"type":x.map(|r|&r["type"]),"parameter":x.map(|r|r.get("transaction_hash").or(r.get("block_hash")).or(r.get("address_hash")).or(r.get("name")))})
                 }
                 _ => json!({"items":found,"next_page_params":null}),
             });

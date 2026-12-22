@@ -23,6 +23,8 @@ metrics = "0.25.1"
 metrics-exporter-prometheus = { version = "0.19.0", default-features = false }
 libc = "0.2"
 futures-util = "0.3"
+lettre = { version = "0.11", default-features = false, features = ["tokio1-native-tls", "smtp-transport", "builder"] }
+alloy-json-abi = "1"
 
 [dev-dependencies]
 tower.workspace = true

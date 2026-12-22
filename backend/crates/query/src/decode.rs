@@ -45,19 +45,32 @@ fn display(v: &D) -> Value {
     }
 }
 pub fn signatures(key: &[u8]) -> Value {
+    signatures_with(key, &[])
+}
+pub fn signatures_with(key: &[u8], extra: &[JsonAbi]) -> Value {
     let mut out = vec![];
-    for f in COMMON
-        .functions()
-        .filter(|f| f.selector().as_slice() == key)
-    {
-        out.push(f.signature())
-    }
-    for e in COMMON.events().filter(|e| e.selector().as_slice() == key) {
-        out.push(e.signature())
+    let mut source = "builtin";
+    collect_signatures(&COMMON, key, &mut out);
+    for abi in extra {
+        let before = out.len();
+        collect_signatures(abi, key, &mut out);
+        if out.len() > before {
+            source = "verified";
+        }
     }
     out.sort();
     out.dedup();
-    json!({"source":"builtin","candidates":out})
+    json!({"source":source,"candidates":out})
+}
+fn collect_signatures(abi: &JsonAbi, key: &[u8], out: &mut Vec<String>) {
+    if key.len() == 4 {
+        for f in abi.functions().filter(|f| f.selector().as_slice() == key) {
+            out.push(f.signature());
+        }
+    }
+    for e in abi.events().filter(|e| e.selector().as_slice() == key) {
+        out.push(e.signature());
+    }
 }
 fn method(abi: &JsonAbi, data: &[u8]) -> Vec<Value> {
     if data.len() < 4 {
@@ -211,5 +224,13 @@ mod tests {
         assert_eq!(method(&COMMON, &data)[0]["arguments"][1]["value"], "10");
         data.push(0);
         assert!(method(&COMMON, &data).is_empty());
+    }
+    #[test]
+    fn verified_abi_adds_signature() {
+        let abi = JsonAbi::parse(["function foo(uint256 value)"]).unwrap();
+        let key = abi.functions().next().unwrap().selector();
+        let body = signatures_with(key.as_slice(), &[abi]);
+        assert_eq!(body["source"], "verified");
+        assert_eq!(body["candidates"][0], "foo(uint256)");
     }
 }
