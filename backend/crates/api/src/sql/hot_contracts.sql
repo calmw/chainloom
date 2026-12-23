@@ -20,4 +20,4 @@ WHERE ($2::numeric IS NULL
  OR (CASE WHEN $4='total_gas_used' THEN r.gas_used ELSE r.transactions_count END) < $2::numeric
  OR ((CASE WHEN $4='total_gas_used' THEN r.gas_used ELSE r.transactions_count END) = $2::numeric AND r.contract_addr > $3::bytea))
 ORDER BY CASE WHEN $4='total_gas_used' THEN r.gas_used ELSE r.transactions_count END DESC, r.contract_addr ASC
-LIMIT $5 OFFSET $6
+LIMIT $5

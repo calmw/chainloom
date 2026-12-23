@@ -18,7 +18,7 @@ WITH windowed AS NOT MATERIALIZED (
           WHEN cardinality($13)=0 THEN t.from_address=ANY($4)
           WHEN $17 THEN t.from_address=ANY($4) AND t.to_address=ANY($13)
           ELSE t.from_address=ANY($4) OR t.to_address=ANY($13) END
- ORDER BY b.height DESC,i.tx_index DESC LIMIT ($11::bigint+$12::bigint)
+ ORDER BY b.height DESC,i.tx_index DESC LIMIT $11
 ), tokens AS (
  SELECT e.height,e.block_hash AS hash,e.tx_index,e.log_index,e.batch_index,1 AS kind_rank
  FROM token_transfers e JOIN windowed b ON b.hash=e.block_hash
@@ -33,11 +33,11 @@ WITH windowed AS NOT MATERIALIZED (
           WHEN cardinality($13)=0 THEN e.sender=ANY($4)
           WHEN $17 THEN e.sender=ANY($4) AND e.recipient=ANY($13)
           ELSE e.sender=ANY($4) OR e.recipient=ANY($13) END
- ORDER BY e.height DESC,e.tx_index DESC,e.log_index DESC,e.batch_index DESC LIMIT ($11+$12)
+ ORDER BY e.height DESC,e.tx_index DESC,e.log_index DESC,e.batch_index DESC LIMIT $11
 ), page AS MATERIALIZED (
  SELECT * FROM coin UNION ALL SELECT * FROM tokens
  ORDER BY height DESC,tx_index DESC,log_index DESC,batch_index DESC,kind_rank DESC
- LIMIT $11 OFFSET $12
+ LIMIT $11
 )
 SELECT CASE WHEN p.kind_rank=0 THEN (
  SELECT jsonb_build_object(

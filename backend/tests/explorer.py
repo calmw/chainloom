@@ -113,7 +113,13 @@ def check(address, tx, sql):
     page=get("token-transfers?limit=1")
     if page["next_page_params"]:
         nxt=page["next_page_params"]
-        get("token-transfers?limit=1&block_number=%s&transaction_index=%s&index=%s&batch_log_index=%s"%(nxt["block_number"],nxt["transaction_index"],nxt["index"],nxt["batch_log_index"]))
+        query="token-transfers?limit=1&block_number=%s&index=%s"%(nxt["block_number"],nxt["index"])
+        if nxt.get("index_in_batch") is not None:
+            query += "&batch_log_index=%s&index_in_batch=%s"%(nxt["batch_log_index"],nxt["index_in_batch"])
+        nxt_page=get(query)
+        assert not nxt_page["items"] or nxt_page["items"][0] != page["items"][0]
+        official=get("token-transfers?limit=1&block_number=%s&index=%s"%(nxt["block_number"],nxt["index"]))
+        assert official["items"]==[] or official["items"][0]["log_index"] != page["items"][0]["log_index"] or official["items"][0]["block_number"] != page["items"][0]["block_number"]
     assert get("stats")["total_blocks"]=="16" and get("stats")["total_transactions"]=="3"
     assert get("main-page/indexing-status")["finished_indexing"]
     assert get("transactions?limit=1")["next_page_params"]["block_number"]==15
@@ -122,7 +128,12 @@ def check(address, tx, sql):
     assert len(get("transactions/"+tx+"/token-transfers?type=ERC-1155")["items"])==2
     assert len(get("tokens?type=ERC-721")["items"])==1
     assert len(get("internal-transactions?transaction_hash="+tx+"&include_zero_value=false")["items"])==1
-    assert get("blocks?limit=2&offset=2")["items"][0]["height"] == 13
+    assert get("blocks?limit=2&block_number=14")["items"][0]["height"] == 13
+    withdrawals=get("withdrawals?limit=1")
+    if withdrawals["next_page_params"]:
+        nxt=withdrawals["next_page_params"]
+        nxt_page=get("withdrawals?limit=1&index=%s"%nxt["index"])
+        assert not nxt_page["items"] or nxt_page["items"][0]["index"] != withdrawals["items"][0]["index"]
     assert get("transactions/"+tx)["block_number"] == 15
     assert get("tokens/"+erc1155+"/instances/7/holders")["items"][0]["value"] == "115"
     assert get("tokens/"+erc721+"/instances/0")["owner"]["hash"] == address

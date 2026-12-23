@@ -8,7 +8,7 @@ WITH keys AS MATERIALIZED (
  AND ($7::bytea IS NULL OR EXISTS(
   SELECT FROM canonical_transactions c WHERE c.block_hash=i.block_hash AND c.tx_index=i.tx_index AND c.tx_hash=$7))
  ORDER BY i.height DESC,i.tx_index DESC,i.trace_index DESC
- LIMIT $8 OFFSET $9
+ LIMIT $8
 )
 SELECT item FROM keys k JOIN explorer_internal e
  ON e.block_hash=k.block_hash AND e.tx_index=k.tx_index AND e.trace_index=k.trace_index

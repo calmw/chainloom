@@ -10,6 +10,6 @@ FROM holders
 WHERE ($3::numeric IS NULL
  OR value < $3::numeric
  OR (value = $3::numeric AND address > $4::bytea)
- OR (value = $3::numeric AND address = $4::bytea AND coalesce(token_id,-1) > coalesce($7::numeric,-1)))
+ OR (value = $3::numeric AND address = $4::bytea AND coalesce(token_id,-1) > coalesce($6::numeric,-1)))
 ORDER BY value DESC, address ASC, token_id ASC NULLS FIRST
-LIMIT $5 OFFSET $6
+LIMIT $5
